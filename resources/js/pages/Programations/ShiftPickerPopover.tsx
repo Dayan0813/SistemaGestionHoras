@@ -1,0 +1,91 @@
+import { X } from 'lucide-react';
+import type React from 'react';
+import { createPortal } from 'react-dom';
+import { shiftColor } from './programaciones.helpers';
+import type { AnchorRect, Calendar, WorkPosition } from './programaciones.types';
+
+// Popover del selector de turno por día, montado con un portal en <body> para que no lo recorte
+// el contenedor con scroll horizontal de la tabla (el problema que se ve al abrir el selector en
+// las últimas columnas: quedaba cortado por el borde del área con overflow-auto).
+export default function ShiftPickerPopover({
+    rect,
+    calendars,
+    shiftLabel,
+    shiftBadgeLetter,
+    workPositionsList,
+    currentPositionId,
+    onPickPosition,
+    onPick,
+    onClear,
+    onClose,
+}: {
+    rect: AnchorRect;
+    calendars: Calendar[];
+    shiftLabel: (calendar: Calendar) => string;
+    shiftBadgeLetter: (calendar: Calendar) => string;
+    workPositionsList?: WorkPosition[];
+    currentPositionId?: number | null;
+    onPickPosition?: (positionId: number | null) => void;
+    onPick: (calendarId: number) => void;
+    onClear: () => void;
+    onClose: () => void;
+}) {
+    const centerX = rect.left + rect.width / 2;
+    const left = Math.min(Math.max(centerX, 70), window.innerWidth - 70);
+    const openBelow = rect.bottom + 120 <= window.innerHeight;
+    const style: React.CSSProperties = openBelow
+        ? { top: rect.bottom + 4, left, transform: 'translateX(-50%)' }
+        : { top: rect.top - 4, left, transform: 'translate(-50%, -100%)' };
+
+    const activePositions = workPositionsList?.filter((wp) => wp.active) ?? [];
+
+    return createPortal(
+        <>
+            <div className="fixed inset-0 z-40" onClick={onClose} />
+            <div
+                style={{ position: 'fixed', zIndex: 50, ...style }}
+                className="rounded-md border border-gray-200 bg-white p-2 shadow-lg"
+            >
+                {activePositions.length > 0 && onPickPosition && (
+                    <div className="mb-2">
+                        <p className="mb-1 text-[10px] font-semibold text-gray-400 uppercase tracking-wide">Puesto</p>
+                        <select
+                            value={currentPositionId ?? ''}
+                            onChange={(ev) => onPickPosition(ev.target.value ? Number(ev.target.value) : null)}
+                            onClick={(ev) => ev.stopPropagation()}
+                            className="w-full rounded border border-gray-300 px-2 py-1 text-xs text-gray-700 focus:border-[#a81c24] focus:outline-none"
+                        >
+                            <option value="">Sin puesto</option>
+                            {activePositions.map((wp) => (
+                                <option key={wp.id} value={wp.id}>
+                                    {wp.attraction ? `${wp.attraction} · ${wp.name}` : wp.name}
+                                </option>
+                            ))}
+                        </select>
+                    </div>
+                )}
+                <p className="mb-1 text-[10px] font-semibold text-gray-400 uppercase tracking-wide">Turno</p>
+                <div className="flex gap-1.5">
+                    {calendars.map((cal) => (
+                        <button
+                            key={cal.id}
+                            title={shiftLabel(cal)}
+                            onClick={() => onPick(cal.id)}
+                            className={`flex h-8 w-8 items-center justify-center rounded text-xs font-bold text-white hover:opacity-80 ${shiftColor(cal.shift_type).badge}`}
+                        >
+                            {shiftBadgeLetter(cal)}
+                        </button>
+                    ))}
+                    <button
+                        title="Sin asignar"
+                        onClick={onClear}
+                        className="flex h-8 w-8 items-center justify-center rounded border border-gray-300 text-gray-400 hover:bg-gray-50"
+                    >
+                        <X size={13} />
+                    </button>
+                </div>
+            </div>
+        </>,
+        document.body,
+    );
+}
