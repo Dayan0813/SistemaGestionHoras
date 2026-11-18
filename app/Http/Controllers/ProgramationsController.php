@@ -82,7 +82,13 @@ class ProgramationsController extends Controller
         $calendar = calendars::where('id', $validated['calendar_id'])
             ->where('area_id', $validated['area_id'])
             ->where('is_custom', false)
-            ->firstOrFail();
+            ->first();
+
+        if (!$calendar) {
+            throw \Illuminate\Validation\ValidationException::withMessages([
+                'calendar_id' => 'El turno seleccionado no pertenece a esta área.',
+            ]);
+        }
 
         // Todas las excepciones del lote se aplican como una sola unidad: si una fecha a mitad
         // falla, se revierten también las anteriores en vez de dejar el override aplicado solo
@@ -141,13 +147,9 @@ class ProgramationsController extends Controller
         }
         $employees = \App\Services\AreaScheduleQuery::forMonth($areaId, $validated['year'], $validated['month'], $coordinatorAreaIds);
 
-        $areaModel = \App\Models\area::find($areaId);
-
         return response()->json([
             'employees' => $employees,
             'high_season_ranges' => \App\Services\OperatingCalendar::highSeasonRanges(),
-            'scheduling_mode' => $areaModel?->scheduling_mode ?? 'fijo',
-            'closed_day_exit_times' => \App\Services\OperatingCalendar::closedDayExitTimes(),
         ]);
     }
 
@@ -271,6 +273,17 @@ class ProgramationsController extends Controller
         $startDate = isset($validated['start_date'])
             ? \Carbon\Carbon::parse($validated['start_date'])->startOfWeek(\Carbon\Carbon::MONDAY)->toDateString()
             : null;
+
+        // Si el día siguiente al último día del período es un lunes festivo, extender 1 día
+        // (mismo criterio que la vista en pantalla para alargar la semana).
+        if ($startDate !== null && isset($validated['days'])) {
+            $lastDay = \Carbon\Carbon::parse($startDate)->addDays((int) $validated['days'] - 1);
+            $dayAfterLast = $lastDay->copy()->addDay();
+            if ($dayAfterLast->isoWeekday() === 1 && \App\Support\ColombianHolidays::isHoliday($dayAfterLast->toDateString())) {
+                $validated['days'] = (int) $validated['days'] + 1;
+            }
+        }
+
         $year = $startDate ? (int) substr($startDate, 0, 4) : (int) $validated['year'];
         $month = $startDate ? (int) substr($startDate, 5, 2) : (int) $validated['month'];
         $fileName = sprintf(
@@ -408,26 +421,26 @@ class ProgramationsController extends Controller
                 $assignedAreaIds = $user->coordinatorAreaIds();
                 if (!empty($assignedAreaIds)) {
                     if (!in_array((int) $validated['area_id'], $assignedAreaIds, true)) {
-                        abort(403, 'No tienes acceso a esa área.');
+                        return response()->json(['message' => 'No tienes acceso a esa área.'], 403);
                     }
                     // area_id viene del frontend y ya está validado — no se sobreescribe.
                 } else {
                     // Fallback: usa el área del employee si no tiene coordinator_areas.
                     if (!$user->employee) {
-                        abort(403, 'Usuario sin empleado asociado');
+                        return response()->json(['message' => 'Usuario sin empleado asociado.'], 403);
                     }
                     if (!$user->employee->area_id) {
-                        abort(403, 'Tu usuario no tiene un área asignada. Pide a un administrador que te asigne una antes de programar turnos.');
+                        return response()->json(['message' => 'Tu usuario no tiene un área asignada. Pide a un administrador que te la asigne.'], 403);
                     }
                     $validated['area_id'] = $user->employee->area_id;
                 }
             } else {
                 // aux_admin_th: usa el área del employee.
                 if (!$user->employee) {
-                    abort(403, 'Usuario sin empleado asociado');
+                    return response()->json(['message' => 'Usuario sin empleado asociado.'], 403);
                 }
                 if (!$user->employee->area_id) {
-                    abort(403, 'Tu usuario no tiene un área asignada. Pide a un administrador que te asigne una antes de programar turnos.');
+                    return response()->json(['message' => 'Tu usuario no tiene un área asignada. Pide a un administrador que te la asigne.'], 403);
                 }
                 $validated['area_id'] = $user->employee->area_id;
             }
@@ -445,9 +458,7 @@ class ProgramationsController extends Controller
                 ->toDateString();
 
             if ($validated['end_date'] !== $expectedEndDate) {
-                return back()
-                    ->withErrors(['duration' => 'El rango de fechas no coincide con la duración seleccionada.'])
-                    ->withInput();
+                return response()->json(['message' => 'El rango de fechas no coincide con la duración seleccionada.'], 422);
             }
         }
 
@@ -465,7 +476,7 @@ class ProgramationsController extends Controller
             ->exists();
 
         if ($employeesOutsideArea) {
-            abort(403, 'No puedes programar empleados de otra área');
+            return response()->json(['message' => 'No puedes programar empleados de otra área.'], 403);
         }
 
         // Turnos específicos por día definidos al crear (aplican a todos los empleados del lote)
@@ -532,12 +543,24 @@ class ProgramationsController extends Controller
 
             $calendar = calendars::where('id', $calendarId)
                 ->where('area_id', $validated['area_id'])
-                ->firstOrFail();
+                ->first();
+
+            if (!$calendar) {
+                throw \Illuminate\Validation\ValidationException::withMessages([
+                    'calendar_id' => 'El turno seleccionado no pertenece a esta área.',
+                ]);
+            }
 
             if ($workPositionId) {
-                WorkPosition::where('id', $workPositionId)
+                $workPosition = WorkPosition::where('id', $workPositionId)
                     ->where('area_id', $validated['area_id'])
-                    ->firstOrFail();
+                    ->first();
+
+                if (!$workPosition) {
+                    throw \Illuminate\Validation\ValidationException::withMessages([
+                        'work_position_id' => 'El puesto seleccionado no pertenece a esta área.',
+                    ]);
+                }
             }
 
             // Programaciones existentes de TODOS los empleados del lote que se solapan con el
@@ -662,35 +685,31 @@ class ProgramationsController extends Controller
 
         if (!empty($skippedEmployees)) {
             $skippedNames = Employee::whereIn('uid', $skippedEmployees)->get(['nombres', 'apellidos'])->pluck('name')->implode(', ');
-
-            return redirect()
-                ->route('programaciones')
-                ->with('warning', "⚠️ Se omitieron " . count($skippedEmployees) . " empleado(s): el rango de fechas no cubre ningún día real: {$skippedNames}");
+            return response()->json([
+                'warning' => "⚠️ Se omitieron " . count($skippedEmployees) . " empleado(s): el rango de fechas no cubre ningún día real: {$skippedNames}",
+            ]);
         }
 
         if (!empty($skippedForPositionConflict)) {
             $skippedNames = Employee::whereIn('uid', $skippedForPositionConflict)->get(['nombres', 'apellidos'])->pluck('name')->implode(', ');
-
-            return redirect()
-                ->route('programaciones')
-                ->with('warning', "⚠️ Se omitieron " . count($skippedForPositionConflict) . " empleado(s) porque el puesto ya estaba ocupado por otro empleado en todos esos días: {$skippedNames}");
+            return response()->json([
+                'warning' => "⚠️ Se omitieron " . count($skippedForPositionConflict) . " empleado(s) porque el puesto ya estaba ocupado por otro empleado en todos esos días: {$skippedNames}",
+            ]);
         }
 
         if ($positionConflictDaysTotal > 0) {
-            return redirect()
-                ->route('programaciones')
-                ->with('warning', "⚠️ Programación creada, pero {$positionConflictDaysTotal} día(s) no se asignaron porque el puesto ya estaba ocupado por otro empleado ese día (un puesto solo admite un empleado por día).");
+            return response()->json([
+                'warning' => "⚠️ Programación creada, pero {$positionConflictDaysTotal} día(s) no se asignaron porque el puesto ya estaba ocupado por otro empleado ese día.",
+            ]);
         }
 
         if ($replacedDaysTotal > 0) {
-            return redirect()
-                ->route('programaciones')
-                ->with('success', "✅ Programación creada correctamente ({$replacedDaysTotal} día(s) reemplazaron una programación existente).");
+            return response()->json([
+                'success' => "✅ Programación creada correctamente ({$replacedDaysTotal} día(s) reemplazaron una programación existente).",
+            ]);
         }
 
-        return redirect()
-            ->route('programaciones')
-            ->with('success', '✅ Programación creada correctamente');
+        return response()->json(['success' => '✅ Programación creada correctamente']);
     }
 
     /**
@@ -822,13 +841,25 @@ class ProgramationsController extends Controller
         // El calendario debe pertenecer al área de la programación
         $calendar = calendars::where('id', $validated['calendar_id'])
             ->where('area_id', $programation->area_id)
-            ->firstOrFail();
+            ->first();
+
+        if (!$calendar) {
+            throw \Illuminate\Validation\ValidationException::withMessages([
+                'calendar_id' => 'El turno seleccionado no pertenece a esta área.',
+            ]);
+        }
 
         // El puesto (si viene) debe pertenecer al área
         if (!empty($validated['work_position_id'])) {
-            WorkPosition::where('id', $validated['work_position_id'])
+            $workPosition = WorkPosition::where('id', $validated['work_position_id'])
                 ->where('area_id', $programation->area_id)
-                ->firstOrFail();
+                ->first();
+
+            if (!$workPosition) {
+                throw \Illuminate\Validation\ValidationException::withMessages([
+                    'work_position_id' => 'El puesto seleccionado no pertenece a esta área.',
+                ]);
+            }
         }
 
         // Días solapados con OTRAS programaciones activas del mismo empleado en esta área:
@@ -1090,7 +1121,7 @@ class ProgramationsController extends Controller
             $areaIds = array_unique(array_merge($areaIds, $authUser->coordinatorAreaIds()));
         }
 
-        $query = Employee::query()->whereIn('area_id', $areaIds)->activos();
+        $query = Employee::query()->whereIn('area_id', $areaIds);
 
         // Filtro por contrato (SOLO si viene seleccionado)
         if (!empty($request->contrato_id)) {
@@ -1180,15 +1211,14 @@ class ProgramationsController extends Controller
             'file' => 'required|file|mimes:xlsx',
             'year' => 'required|integer',
             'month' => 'required|integer|min:1|max:12',
-            // Áreas con puestos (variable o fijo con work_positions): todos los turnos usan este calendario.
+            // calendar_id opcional: plantillas nuevas traen el horario por puesto en columna C.
             'calendar_id' => [
-                \Illuminate\Validation\Rule::requiredIf(fn () => \App\Models\WorkPosition::where('area_id', $areaId)->where('active', true)->exists()),
                 'nullable',
                 'integer',
                 \Illuminate\Validation\Rule::exists('calendars', 'id')->where('area_id', $areaId),
             ],
-            // Áreas fijas: horario de cada turno (Apertura, Normal, Cierre); la importación avisa si se usa uno sin elegirlo.
-            'shift_calendars' => ['nullable', 'array:' . implode(',', \App\Exports\AreaScheduleTemplateExport::SHIFT_NAMES)],
+            // Áreas fijas legacy (plantillas viejas con Apertura/Normal/Cierre): el horario de cada turno se sigue aceptando por retrocompatibilidad.
+            'shift_calendars' => ['nullable', 'array'],
             'shift_calendars.*' => ['nullable', 'integer', \Illuminate\Validation\Rule::exists('calendars', 'id')->where('area_id', $areaId)],
         ]);
         $areaModel = area::findOrFail($areaId);

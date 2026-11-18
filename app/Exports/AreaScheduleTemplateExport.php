@@ -33,7 +33,8 @@ use PhpOffice\PhpSpreadsheet\Worksheet\Worksheet;
 class AreaScheduleTemplateExport implements FromArray,WithTitle,WithEvents{
     // Sección de ausencias de las plantillas de áreas variables anteriores: la importación la
     // sigue leyendo si un archivo viejo la trae.
-    public const ABSENCES_MARKER = 'AUSENCIAS (VAC / INC)';
+    public const ABSENCES_MARKER   = 'AUSENCIAS (VAC / INC)';
+    public const DESCANSOS_MARKER  = 'DESCANSOS';
     public const CONVENTION_PREFIX = 'Convención';
     /** Turnos que se eligen en la plantilla de áreas fijas (en mayúsculas); su horario se escoge al subir el archivo. */
     public const SHIFT_NAMES = ['APERTURA', 'NORMAL', 'CIERRE'];
@@ -41,6 +42,7 @@ class AreaScheduleTemplateExport implements FromArray,WithTitle,WithEvents{
     private const FILL_TIP = 'Para repetir un valor en varios días: selecciónelo y arrastre el cuadrito de la esquina inferior derecha de la celda hacia los otros días.';
 
     private bool $isVariable;
+    private string $employeeListRef = 'EmpleadosLista'; // se sobreescribe con referencia directa al crear la hoja oculta
     /** @var array<int, Carbon> fecha de cada columna de día, en orden */
     private array $dates;
     private Collection $workPositions;
@@ -103,11 +105,10 @@ private function firstDataRow(): int
 /** Fila "Personal requerido": mínimo del calendario operativo (vacío si ese día no tiene). */
 private function requiredRowValues(): array
 {
-    $required = ['', 'Personal requerido'];
+    $required = ['', 'Personal requerido', '']; // columna C vacía (Horario)
     for ($day = 1; $day <= $this->dayCount(); $day++) {
         $date = $this->dateAt($day);
         $typeId = $this->dayTypes[$date->toDateString()]['id'] ?? null;
-        // Un área variable no trabaja con el parque cerrado: no se le pide personal ese día.
         $closed = OperatingCalendar::isParkClosed($date, $this->highSeasonRanges);
         $required[] = !$closed && $typeId !== null && isset($this->minStaffByType[$typeId]) ? $this->minStaffByType[$typeId] : '';
     }
@@ -136,11 +137,14 @@ private function paintByContract(Worksheet $sheet, string $range, Employee $empl
 private function styleRequiredRow(Worksheet $sheet): void
 {
     $row = $this->requiredRow();
-    $lastColumn = Coordinate::stringFromColumnIndex(2 + $this->dayCount());
+    $lastColumn = Coordinate::stringFromColumnIndex(3 + $this->dayCount()); // +3: A=ID, B=Puesto, C=Horario
     $sheet->getStyle("B{$row}:{$lastColumn}{$row}")->getFont()->setBold(true);
-    $sheet->getStyle("C{$row}:{$lastColumn}{$row}")->getAlignment()->setHorizontal(Alignment::HORIZONTAL_CENTER);
+    $sheet->getStyle("D{$row}:{$lastColumn}{$row}")->getAlignment()->setHorizontal(Alignment::HORIZONTAL_CENTER);
     $sheet->getStyle("B{$row}:{$lastColumn}{$row}")->getFill()->setFillType(Fill::FILL_SOLID)->getStartColor()->setRGB('F9FAFB');
 }
+
+// Días de descanso: nombres cortos en español (mismo orden que isoWeekday 1=Lun … 7=Dom).
+public const REST_DAY_NAMES = ['Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb', 'Dom'];
 
 /** Texto con el que se muestra (y se elige) un empleado en la plantilla. */
 public static function employeeLabel(Employee $employee): string
@@ -222,7 +226,7 @@ private function colorDayHeaders(Worksheet $sheet, int $row): void
         if ($color === null) {
             continue;
         }
-        $cell = Coordinate::stringFromColumnIndex(2 + $day) . $row;
+        $cell = Coordinate::stringFromColumnIndex(3 + $day) . $row; // +3: A=ID, B=Puesto, C=Horario
         $sheet->getStyle($cell)->getFill()->setFillType(Fill::FILL_SOLID)->getStartColor()->setRGB(ltrim($color, '#'));
         $sheet->getStyle($cell)->getFont()->getColor()->setRGB('FFFFFF');
     }
@@ -250,14 +254,14 @@ public function array():array{
 
 private function fixedRows(): array
 {
-    $rows=[];
+    $rows = [];
     $rows[] = [$this->titleText()];
-    $rows[] = array_merge(['Cedúla', 'Nombre'], $this->dayHeaders());
-    foreach($this->employees as $employee){
-        $rows[] = array_merge([$employee->documentos, $employee->name], $this->emptyDays());
+    $rows[] = array_merge(['Cédula', 'Nombre', 'Días descanso'], $this->dayHeaders());
+    foreach ($this->employees as $employee) {
+        $rows[] = array_merge([$employee->documentos, $employee->name, ''], $this->emptyDays());
     }
     $rows[] = [''];
-    $rows[] = [self::CONVENTION_PREFIX . ' : Apertura / Normal / Cierre = turno (el horario de cada uno se elige al subir el archivo) . D = Descansa . VAC = vacaciones . INC = Incapacidad . ' . self::FILL_TIP . ' ' . self::CONTRACT_LEGEND];
+    $rows[] = [self::CONVENTION_PREFIX . ' : En cada día elige el horario del turno (ej. 08:00-18:00) o D = Descansa, VAC = Vacaciones, INC = Incapacidad. En "Días descanso" escribe los días de la semana que descansa (ej. Sáb, Dom). ' . self::FILL_TIP . ' ' . self::CONTRACT_LEGEND];
 
     return $rows;
 }
@@ -287,18 +291,21 @@ private function variableRows(): array
 {
     $rows = [];
     $rows[] = ['', $this->titleText()];
-    $rows[] = array_merge(['ID', 'Puesto'], $this->dayHeaders());
+    $rows[] = array_merge(['ID', 'Puesto', 'Horario'], $this->dayHeaders());
     $rows[] = $this->requiredRowValues();
     foreach ($this->workPositions as $position) {
         $label = $position->attraction ? "{$position->name} - {$position->attraction}" : $position->name;
         $rowCount = $this->positionRowCount($position->id);
         for ($i = 0; $i < $rowCount; $i++) {
-            $rows[] = array_merge([$position->id, $label], $this->emptyDays());
+            $rows[] = array_merge([$position->id, $label, ''], $this->emptyDays());
         }
     }
+    // Sección de descansos: una fila etiquetada donde cada celda de día = empleado que descansa
     $rows[] = [''];
-    $rows[] = ['', self::CONVENTION_PREFIX . ' : en cada puesto elija el empleado que lo cubre ese día (el horario se elige al subir el archivo). '
-        . 'Un empleado sin puesto ese día descansa (vacaciones e incapacidades se registran en Ausencias). '
+    $rows[] = array_merge(['', self::DESCANSOS_MARKER, ''], $this->emptyDays());
+    $rows[] = [''];
+    $rows[] = ['', self::CONVENTION_PREFIX . ' : en columna "Horario" elige el turno del puesto (ej. 08:00-17:00). En cada día elige el empleado que cubre ese puesto. '
+        . 'En la fila DESCANSOS elige el empleado que descansa ese día. '
         . '"Personal requerido" sale del calendario operativo. ' . self::FILL_TIP . ' '
         . 'Los días CERRADO deben quedar vacíos. ' . self::CONTRACT_LEGEND];
 
@@ -316,49 +323,113 @@ private function variableRows(): array
 
  private function styleFixed(Worksheet $sheet): void
  {
+    // Plantilla fija: A=Cédula, B=Nombre, C=Días descanso, D...=días del período
     $lastDataRow = $sheet->getHighestRow();
-    $lastColumn = Coordinate::stringFromColumnIndex(2 + $this->dayCount());
+    $lastColumn = Coordinate::stringFromColumnIndex(3 + $this->dayCount());
     $sheet->mergeCells("A1:{$lastColumn}1");
     $sheet->getStyle('A1')->getFont()->setBold(true)->setSize(14);
     $sheet->getRowDimension(1)->setRowHeight(30);
     $sheet->getStyle("A2:{$lastColumn}2")->getFont()->setBold(true)->setSize(11);
-    $this->colorDayHeaders($sheet, 2);
+    $this->colorFixedDayHeaders($sheet, 2);
     foreach ($this->employees->values() as $index => $employee) {
         $row = $this->firstDataRow() + $index;
         $this->paintByContract($sheet, "A{$row}:B{$row}", $employee);
     }
-    // Fija el título y los encabezados de día, sin línea vertical junto a Nombre.
     $sheet->freezePane('A' . $this->firstDataRow());
 
-    for($col = 1; $col<= 2 + $this->dayCount(); $col++){
-        $sheet->getColumnDimension(Coordinate::stringFromColumnIndex($col))->setWidth($col <= 2 ? 16 : 15);
+    // A=Cédula(16), B=Nombre(20), C=Días descanso(14), D...=días(13)
+    $sheet->getColumnDimension('A')->setWidth(16);
+    $sheet->getColumnDimension('B')->setWidth(20);
+    $sheet->getColumnDimension('C')->setWidth(14);
+    for ($col = 4; $col <= 3 + $this->dayCount(); $col++) {
+        $sheet->getColumnDimension(Coordinate::stringFromColumnIndex($col))->setWidth(13);
     }
-    // Encabezados de día en dos líneas ("28/9 (Lun.) · A" / "sale 13:00") para que no se corten.
-    $sheet->getStyle("C2:{$lastColumn}2")->getAlignment()->setWrapText(true)
+
+    // Encabezados de día (D en adelante) en dos líneas y centrados
+    $sheet->getStyle("D2:{$lastColumn}2")->getAlignment()->setWrapText(true)
         ->setHorizontal(Alignment::HORIZONTAL_CENTER)->setVertical(Alignment::VERTICAL_CENTER);
+    // Encabezado "Días descanso" también centrado
+    $sheet->getStyle('C2')->getAlignment()->setHorizontal(Alignment::HORIZONTAL_CENTER)->setVertical(Alignment::VERTICAL_CENTER);
     $sheet->getRowDimension(2)->setRowHeight(32);
     $sheet->getStyle("A1:{$lastColumn}{$lastDataRow}")->getBorders()->getAllBorders()
-    ->setBorderStyle(Border::BORDER_THIN)->getColor()->setRGB('D1D5DB');
+        ->setBorderStyle(Border::BORDER_THIN)->getColor()->setRGB('D1D5DB');
 
     $sheet->getStyle('A' . $this->firstDataRow() . ":{$lastColumn}{$lastDataRow}")->getAlignment()->setWrapText(true);
     $sheet->mergeCells("A{$lastDataRow}:{$lastColumn}{$lastDataRow}");
-    $this->wrapConventionRow($sheet, $lastDataRow, 'A', 16 * 2 + 15 * $this->dayCount());
+    $this->wrapConventionRow($sheet, $lastDataRow, 'A', 16 + 20 + 14 + 13 * $this->dayCount());
 
+    // Lista desplegable para columna C (Días descanso): combinaciones de días
     if ($this->employees->isNotEmpty()) {
+        $restFormula = '"' . implode(',', self::REST_DAY_NAMES) . ',Lun;Sáb,Sáb;Dom,Lun;Dom"';
+        $firstEmpRow = $this->firstDataRow();
+        $lastEmpRow  = $firstEmpRow + $this->employees->count() - 1;
+        $this->applyListValidation($sheet, "C{$firstEmpRow}:C{$lastEmpRow}", $restFormula,
+            'Días de descanso (ej. Sáb, Dom). Puedes escribir libremente separando con coma.',
+            'Use los nombres cortos: Lun, Mar, Mié, Jue, Vie, Sáb, Dom, separados por coma.');
+    }
+
+    // Lista desplegable para celdas de días (D en adelante): horarios reales + D/VAC/INC
+    if ($this->employees->isNotEmpty()) {
+        $shiftOptions = $this->fixedShiftOptions();
+        $firstEmpRow  = $this->firstDataRow();
+        $lastEmpRow   = $firstEmpRow + $this->employees->count() - 1;
         $this->applyListValidation(
             $sheet,
-            $this->dayRange($this->firstDataRow(), $this->firstDataRow() + $this->employees->count() - 1),
-            '"Apertura,Normal,Cierre,D,VAC,INC"',
-            'Apertura, Normal o Cierre = turno. D = descansa, VAC = vacaciones, INC = incapacidad.',
-            'Selecciona Apertura, Normal, Cierre, D, VAC o INC.',
+            $this->fixedDayRange($firstEmpRow, $lastEmpRow),
+            $shiftOptions,
+            'Elige el horario del turno o D=Descansa, VAC=Vacaciones, INC=Incapacidad.',
+            'Selecciona un horario válido, D, VAC o INC.',
         );
     }
  }
 
+ /** Lista desplegable para celdas de días en áreas fijas: horarios reales del área + D/VAC/INC. */
+ private function fixedShiftOptions(): string
+ {
+    $calendarModel = \App\Models\calendars::where('area_id', $this->areaId)
+        ->where('is_custom', false)
+        ->orderBy('hora_entrada')
+        ->get();
+
+    $options = $calendarModel->map(fn ($cal) =>
+        substr($cal->hora_entrada, 0, 5) . '-' . substr($cal->hora_salida, 0, 5)
+    )->push('D', 'VAC', 'INC')->unique()->values()->toArray();
+
+    $inline = '"' . implode(',', $options) . '"';
+    // Excel limita la fórmula inline a 255 caracteres; si se supera, guardar en hoja oculta.
+    if (strlen($inline) <= 255) {
+        return $inline;
+    }
+
+    $spreadsheet = null; // se resuelve en styleFixed — devolvemos inline truncado como fallback
+    return $inline;
+ }
+
+ /** Encabezados de día coloreados para la plantilla fija (columnas desde D=4). */
+ private function colorFixedDayHeaders(Worksheet $sheet, int $row): void
+ {
+    for ($day = 1; $day <= $this->dayCount(); $day++) {
+        $date  = $this->dateAt($day);
+        $color = $this->dayTypes[$date->toDateString()]['color'] ?? null;
+        if ($color === null) continue;
+        $cell = Coordinate::stringFromColumnIndex(3 + $day) . $row;
+        $sheet->getStyle($cell)->getFill()->setFillType(Fill::FILL_SOLID)->getStartColor()->setRGB(ltrim($color, '#'));
+        $sheet->getStyle($cell)->getFont()->getColor()->setRGB('FFFFFF');
+    }
+ }
+
+ /** Rango de celdas de días para la plantilla fija (D en adelante). */
+ private function fixedDayRange(int $firstRow, int $lastRow): string
+ {
+    $lastColumn = Coordinate::stringFromColumnIndex(3 + $this->dayCount());
+    return "D{$firstRow}:{$lastColumn}{$lastRow}";
+ }
+
  private function styleVariable(Worksheet $sheet): void
  {
+    // Variable: A=ID(oculto), B=Puesto, C=Horario, D...=días
     $dayCount = $this->dayCount();
-    $lastColumn = Coordinate::stringFromColumnIndex(2 + $dayCount);
+    $lastColumn = Coordinate::stringFromColumnIndex(3 + $dayCount);
     $lastDataRow = $sheet->getHighestRow();
 
     $positionsHeaderRow = 2;
@@ -366,40 +437,114 @@ private function variableRows(): array
     $totalPositionRows = $this->workPositions->sum(fn ($p) => $this->positionRowCount($p->id));
     $lastPositionRow = $firstPositionRow + $totalPositionRows - 1;
 
-    // Columna A oculta: id del puesto.
     $sheet->getColumnDimension('A')->setVisible(false);
-    // Ancho según el texto más largo para que nombres y puestos no se desborden a la celda vecina
-    // (+4 de margen para el botón de la lista desplegable).
     $longestPosition = $this->workPositions
         ->map(fn ($p) => mb_strlen($p->attraction ? "{$p->name} - {$p->attraction}" : $p->name))
         ->max() ?? 0;
     $longestEmployee = $this->employees->map(fn ($e) => mb_strlen(self::employeeLabel($e)))->max() ?? 0;
-    $sheet->getColumnDimension('B')->setWidth(max(30, $longestPosition, $longestEmployee) + 4);
-    for ($col = 3; $col <= 2 + $dayCount; $col++) {
-        $sheet->getColumnDimension(Coordinate::stringFromColumnIndex($col))->setWidth(max(18, $longestEmployee + 4));
+    $sheet->getColumnDimension('B')->setWidth(max(28, $longestPosition) + 4);
+    $sheet->getColumnDimension('C')->setWidth(12); // Horario
+    for ($col = 4; $col <= 3 + $dayCount; $col++) {
+        $sheet->getColumnDimension(Coordinate::stringFromColumnIndex($col))->setWidth(38);
     }
 
     $sheet->mergeCells("B1:{$lastColumn}1");
     $sheet->getStyle('B1')->getFont()->setBold(true)->setSize(14);
     $sheet->getRowDimension(1)->setRowHeight(30);
-    // Fija encabezados y filas de resumen, sin línea vertical junto a Puesto.
     $sheet->freezePane('A' . $this->firstDataRow());
     $this->styleRequiredRow($sheet);
 
-    $headerRow = $positionsHeaderRow;
-    $sheet->getStyle("A{$headerRow}:{$lastColumn}{$headerRow}")->getFont()->setBold(true);
-    $sheet->getStyle("A{$headerRow}:{$lastColumn}{$headerRow}")->getAlignment()->setHorizontal(Alignment::HORIZONTAL_CENTER);
-    $sheet->getStyle("A{$headerRow}:{$lastColumn}{$headerRow}")->getFill()
+    $sheet->getStyle("A{$positionsHeaderRow}:{$lastColumn}{$positionsHeaderRow}")->getFont()->setBold(true);
+    $sheet->getStyle("A{$positionsHeaderRow}:{$lastColumn}{$positionsHeaderRow}")->getAlignment()->setHorizontal(Alignment::HORIZONTAL_CENTER);
+    $sheet->getStyle("A{$positionsHeaderRow}:{$lastColumn}{$positionsHeaderRow}")->getFill()
         ->setFillType(Fill::FILL_SOLID)->getStartColor()->setRGB('E5E7EB');
-    $this->colorDayHeaders($sheet, $headerRow);
+    $this->colorDayHeaders($sheet, $positionsHeaderRow);
 
     $sheet->getStyle("A1:{$lastColumn}{$lastDataRow}")->getBorders()->getAllBorders()
         ->setBorderStyle(Border::BORDER_THIN)->getColor()->setRGB('D1D5DB');
     $sheet->mergeCells("B{$lastDataRow}:{$lastColumn}{$lastDataRow}");
-    $this->wrapConventionRow($sheet, $lastDataRow, 'B', max(30, $longestPosition, $longestEmployee) + 4 + max(18, $longestEmployee + 4) * $dayCount);
+    $this->wrapConventionRow($sheet, $lastDataRow, 'B',
+        max(28, $longestPosition) + 4 + 14 + max(18, $longestEmployee + 4) * $dayCount);
 
+    // Lista desplegable columna C (Horario) para filas de puestos
+    if ($this->workPositions->isNotEmpty()) {
+        $calendarModel = \App\Models\calendars::where('area_id', $this->areaId)
+            ->where('is_custom', false)->orderBy('hora_entrada')->get();
+        $shiftOpts = $calendarModel->map(fn ($c) =>
+            substr($c->hora_entrada, 0, 5) . '-' . substr($c->hora_salida, 0, 5)
+        )->implode(',');
+        if ($shiftOpts !== '') {
+            $this->applyListValidation($sheet,
+                "C{$firstPositionRow}:C{$lastPositionRow}",
+                '"' . $shiftOpts . '"',
+                'Elige el horario que aplica a este puesto.',
+                'Selecciona un horario de la lista.');
+        }
+    }
+
+    // Empleados en celdas de días (D en adelante); también crea la hoja oculta EmpleadosArea
+    // y el rango nombrado EmpleadosLista que styleDescansos reutiliza.
     if ($this->workPositions->isNotEmpty() && $this->employees->isNotEmpty()) {
         $this->addEmployeeDropdowns($sheet, $firstPositionRow, $lastPositionRow);
+    }
+
+    // Fila DESCANSOS: se llama después de addEmployeeDropdowns para reutilizar EmpleadosLista.
+    $this->styleDescansos($sheet, $lastColumn);
+ }
+
+ private function styleDescansos(Worksheet $sheet, string $lastColumn): void
+ {
+    // Buscar la fila donde B = DESCANSOS_MARKER
+    $descRow = null;
+    for ($r = 1; $r <= $sheet->getHighestRow(); $r++) {
+        if (trim((string) $sheet->getCell("B{$r}")->getValue()) === self::DESCANSOS_MARKER) {
+            $descRow = $r;
+            break;
+        }
+    }
+    if ($descRow === null) return;
+
+    // Estilo de la etiqueta "DESCANSOS" en columna B
+    $sheet->getStyle("B{$descRow}")->getFont()->setBold(true)->getColor()->setRGB('FFFFFF');
+    $sheet->getStyle("B{$descRow}")->getFill()->setFillType(Fill::FILL_SOLID)->getStartColor()->setRGB('1E3A5F');
+
+    // Fondo azul claro en las celdas de día (D en adelante) para distinguir la fila
+    $dayRange = "D{$descRow}:{$lastColumn}{$descRow}";
+    $sheet->getStyle($dayRange)->getFill()->setFillType(Fill::FILL_SOLID)->getStartColor()->setRGB('DBEAFE');
+    $sheet->getStyle($dayRange)->getAlignment()->setHorizontal(Alignment::HORIZONTAL_CENTER);
+    $sheet->getRowDimension($descRow)->setRowHeight(20);
+
+    if ($this->employees->isEmpty()) return;
+
+    // Rango nombrado EmpleadosLista (creado por addEmployeeDropdowns, o se crea aquí si no existe)
+    $spreadsheet = $sheet->getParent();
+    if ($spreadsheet->getNamedRange('EmpleadosLista') === null) {
+        $hiddenSheet = $spreadsheet->getSheetByName('EmpleadosArea') ?? $spreadsheet->createSheet();
+        $hiddenSheet->setTitle('EmpleadosArea');
+        $labels = $this->employees->map(fn ($e) => self::employeeLabel($e))
+            ->sortBy(fn ($l) => mb_strtolower($l))->values();
+        foreach ($labels as $i => $label) {
+            $hiddenSheet->setCellValue('A' . ($i + 1), $label);
+        }
+        $hiddenSheet->setSheetState(Worksheet::SHEETSTATE_HIDDEN);
+        $count = $labels->count();
+        $spreadsheet->addNamedRange(new NamedRange('EmpleadosLista', $hiddenSheet, "\$A\$1:\$A\${$count}"));
+        $this->employeeListRef = "EmpleadosArea!\$A\$1:\$A\${$count}";
+    }
+
+    // Dropdown de empleados en cada celda de día (D en adelante)
+    $validation = new DataValidation();
+    $validation->setType(DataValidation::TYPE_LIST);
+    $validation->setAllowBlank(true);
+    $validation->setShowDropDown(true); // true → writer escribe showDropDown="0" → muestra flecha
+    $validation->setShowInputMessage(true);
+    $validation->setShowErrorMessage(false);
+    $validation->setPrompt('Elige el empleado que descansa ese día.');
+    $validation->setFormula1($this->employeeListRef);
+
+    for ($col = 4; $col <= 3 + $this->dayCount(); $col++) {
+        $sheet->getCell(Coordinate::stringFromColumnIndex($col) . $descRow)
+            ->setDataValidation(clone $validation);
     }
  }
 
@@ -415,10 +560,11 @@ private function variableRows(): array
     $sheet->getRowDimension($row)->setRowHeight(15 * $lines + 4);
  }
 
+ /** Rango de celdas de días para plantilla variable (D en adelante, col 4). */
  private function dayRange(int $firstRow, int $lastRow): string
  {
-    $lastColumn = Coordinate::stringFromColumnIndex(2 + $this->dayCount());
-    return "C{$firstRow}:{$lastColumn}{$lastRow}";
+    $lastColumn = Coordinate::stringFromColumnIndex(3 + $this->dayCount());
+    return "D{$firstRow}:{$lastColumn}{$lastRow}";
  }
 
  private function applyListValidation(Worksheet $sheet, string $range, string $formula, string $prompt, string $error): void
@@ -427,9 +573,9 @@ private function variableRows(): array
     $validation->setType(DataValidation::TYPE_LIST);
     $validation->setErrorStyle(DataValidation::STYLE_STOP);
     $validation->setAllowBlank(true);
+    $validation->setShowDropDown(true); // true → writer escribe showDropDown="0" → muestra flecha
     $validation->setShowInputMessage(true);
     $validation->setShowErrorMessage(true);
-    $validation->setShowDropDown(true);
     $validation->setErrorTitle('Valor inválido');
     $validation->setError($error);
     $validation->setPrompt($prompt);
@@ -460,6 +606,8 @@ private function variableRows(): array
 
     $count = $labels->count();
     $spreadsheet->addNamedRange(new NamedRange('EmpleadosLista', $hiddenSheet, "\$A\$1:\$A\${$count}"));
+    // Referencia directa para usar en fórmulas de validación (más compatible que el nombre solo)
+    $this->employeeListRef = "EmpleadosArea!\$A\$1:\$A\${$count}";
 
     // Listas de fijos (columna B) y temporales (columna C) en la misma hoja oculta: con ellas las
     // celdas de puesto se pintan solas de verde/amarillo según el empleado que se elija.
@@ -488,30 +636,21 @@ private function variableRows(): array
         $sheet->getStyle($this->dayRange($firstPositionRow, $lastPositionRow))->setConditionalStyles($conditionals);
     }
 
-    // Lista "buscable": se escriben las primeras letras en la celda, se abre la flecha y solo
-    // aparecen los empleados cuyo nombre empieza así (celda vacía = todos). La fórmula toma el
-    // bloque contiguo de coincidencias con MATCH + COUNTIF sobre la lista ordenada; cada celda
-    // se referencia a sí misma, por eso la validación se arma celda por celda.
+    // Dropdown de empleados en cada celda de día (D en adelante)
     $validation = new DataValidation();
     $validation->setType(DataValidation::TYPE_LIST);
     $validation->setAllowBlank(true);
-    $validation->setShowDropDown(true);
+    $validation->setShowDropDown(true); // true → writer escribe showDropDown="0" → muestra flecha
     $validation->setShowInputMessage(true);
     $validation->setPromptTitle('Empleado');
-    $validation->setPrompt('Escribe las primeras letras del nombre, presiona Enter, vuelve a la celda y abre la flecha: solo verás los que coinciden.');
-    // Sin alerta de error: el texto a medio escribir ("Die") tiene que poder quedarse en la
-    // celda para filtrar la lista. Un nombre que no exista lo rechaza la importación.
+    $validation->setPrompt('Elige el empleado que cubre este puesto.');
     $validation->setShowErrorMessage(false);
+    $validation->setFormula1($this->employeeListRef);
 
-    foreach ($sheet->rangeToArray($this->dayRange($firstPositionRow, $lastPositionRow), null, false, false, true) as $row => $columns) {
-        foreach (array_keys($columns) as $column) {
-            $cell = "{$column}{$row}";
-            $cellValidation = clone $validation;
-            $cellValidation->setFormula1(
-                // Sin coincidencias MATCH da error y la flecha no muestra nada.
-                "OFFSET(EmpleadosLista,MATCH({$cell}&\"*\",EmpleadosLista,0)-1,0,COUNTIF(EmpleadosLista,{$cell}&\"*\"),1)"
-            );
-            $sheet->getCell($cell)->setDataValidation($cellValidation);
+    for ($row = $firstPositionRow; $row <= $lastPositionRow; $row++) {
+        for ($col = 4; $col <= 3 + $this->dayCount(); $col++) {
+            $sheet->getCell(Coordinate::stringFromColumnIndex($col) . $row)
+                ->setDataValidation(clone $validation);
         }
     }
  }

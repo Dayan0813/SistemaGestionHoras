@@ -23,6 +23,9 @@ class ZktecoAttendanceService
                 );
             }
 
+            // Sincronizar empleados antes de marcaciones
+            $this->syncEmployees($zk, $device);
+
             $attendance = $zk->getAttendance();
 
             $saved = 0;
@@ -48,16 +51,16 @@ class ZktecoAttendanceService
                     continue;
                 }
 
-                $timestamp = Carbon::parse($mark['timestamp']);
+                $timestamp = Carbon::parse($mark['timestamp'], config('app.timezone'));
 
                 // Guardar usando el UID REAL de employees
                 $log = MarkingLog::firstOrCreate(
                     [
                         'empleado_uid' => $employee->uid,
-                        'device_id' => $device->id,
                         'timestamp' => $timestamp,
                     ],
                     [
+                        'device_id' => $device->id,
                         'fecha' => $timestamp->toDateString(),
                         'hora' => $timestamp->toTimeString(),
                         'raw' => json_encode($mark),
@@ -89,6 +92,89 @@ class ZktecoAttendanceService
             ]);
 
             throw $e;
+        }
+    }
+
+    private function syncEmployees(ZKTeco $zk, Device $device): void
+    {
+        $users = $zk->getUser();
+
+        foreach ($users as $user) {
+
+            try {
+
+                $deviceUid = $user['uid'] ?? null;
+                $userid = isset($user['userid']) ? trim((string) $user['userid']) : '';
+                $name = isset($user['name']) ? trim((string) $user['name']) : '';
+                $cardno = isset($user['cardno']) ? trim((string) $user['cardno']) : null;
+
+                if ($deviceUid === null || $userid === '') {
+                    continue;
+                }
+
+                if ($name === '') {
+                    $name = 'Empleado ' . $userid;
+                }
+
+                $employee = Employee::where('userid', $userid)->first();
+
+                if (!$employee) {
+
+                    $employeeByUid = Employee::where('uid', $deviceUid)->first();
+
+                    if ($employeeByUid) {
+                        $employeeByUid->update([
+                            'userid' => $userid,
+                            'name' => $name,
+                            'cardno' => $cardno,
+                            'dispositivo' => $device->id,
+                        ]);
+                    } else {
+                        Employee::create([
+                            'uid' => $deviceUid,
+                            'userid' => $userid,
+                            'name' => $name,
+                            'cardno' => $cardno,
+                            'estado' => 'Activo',
+                            'dispositivo' => $device->id,
+                            'documentos' => null,
+                            'horario' => null,
+                            'empresa' => null,
+                            'cargo_id' => null,
+                            'dependencia' => null,
+                            'centrocosto' => null,
+                            'area_id' => null,
+                            'contrato_id' => null,
+                        ]);
+                    }
+
+                } else {
+
+                    $data = [];
+
+                    if ($name !== '' && $employee->name !== $name) {
+                        $data['name'] = $name;
+                    }
+
+                    if ($cardno !== null && $cardno !== '' && $employee->cardno !== $cardno) {
+                        $data['cardno'] = $cardno;
+                    }
+
+                    if (empty($employee->dispositivo)) {
+                        $data['dispositivo'] = $device->id;
+                    }
+
+                    if (!empty($data)) {
+                        $employee->update($data);
+                    }
+                }
+
+            } catch (\Throwable $e) {
+                Log::warning('Error sincronizando empleado desde huellero', [
+                    'device_id' => $device->id,
+                    'error' => $e->getMessage(),
+                ]);
+            }
         }
     }
 }

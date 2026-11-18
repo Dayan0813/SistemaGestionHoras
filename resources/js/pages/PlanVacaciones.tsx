@@ -50,6 +50,7 @@ interface PlanVacacionesPageProps {
     vacationReminderMonths: number | null;
     allAreas: AreaOption[] | null;
     selectedArea: number | null;
+    currentAreaName: string | null;
     auth?: {
         user?: {
             permissions?: string[];
@@ -286,7 +287,7 @@ const RangeCalendar = ({
 };
 
 const PlanVacaciones = ({ currentRouteName }: CurrentProps) => {
-    const { employees, highSeasonRanges, vacationReminderMonths, auth, allAreas, selectedArea } = usePage().props as unknown as PlanVacacionesPageProps;
+    const { employees, highSeasonRanges, vacationReminderMonths, auth, allAreas, selectedArea, currentAreaName } = usePage().props as unknown as PlanVacacionesPageProps;
     const canManage = auth?.user?.permissions?.includes('ausencias.crear') ?? false;
     // Advertencia que devuelve el backend cuando se registra en temporada alta (o el admin
     // cruzado con las vacaciones de otro empleado): se guarda igual, pero conviene que lo vea.
@@ -529,6 +530,13 @@ const PlanVacaciones = ({ currentRouteName }: CurrentProps) => {
                             ))}
                         </select>
                     </label>
+                </div>
+            )}
+
+            {currentAreaName && !isMultiAreaReadOnly && !isAdmin && (
+                <div className="mt-6">
+                    <p className="text-xs font-semibold text-gray-500">Área</p>
+                    <p className="mt-1 text-sm font-medium text-gray-800">{currentAreaName}</p>
                 </div>
             )}
 

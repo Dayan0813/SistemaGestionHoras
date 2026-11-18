@@ -37,7 +37,7 @@ class DeviceController extends Controller
             'name' => $validated['name'],
             'ip' => $validated['ip'],
             'port' => $validated['port'],
-            'state' => $validated['state'] ?? true,
+            'State' => $validated['state'] ?? true,
         ]);
 
         return redirect()->route('devices.index')->with('success', 'Dispositivo agregado correctamente.');
@@ -58,7 +58,7 @@ class DeviceController extends Controller
             'name' => $validated['name'],
             'ip' => $validated['ip'],
             'port' => $validated['port'],
-            'state' => $validated['state'] ?? $device->state,
+            'State' => $validated['state'] ?? $device->State,
         ]);
 
         return redirect()->route('devices.index')->with('success', 'Dispositivo actualizado correctamente.');

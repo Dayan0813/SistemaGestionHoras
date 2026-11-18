@@ -2,55 +2,47 @@
 
 namespace App\Console\Commands;
 
+use App\Models\Device;
+use App\Services\ZktecoAttendanceService;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\Log;
-use App\Services\AttendanceSyncService;
 
 class Sync extends Command
 {
-    /**
-     * The name and signature of the console command.
-     *
-     * @var string
-     */
     protected $signature = 'app:sync';
 
-    /**
-     * The console command description.
-     *
-     * @var string
-     */
     protected $description = 'Sincroniza Marcaciones desde todos los dispositivos zkteco';
 
-    /**
-     * Execute the console command.
-     */
-    public function handle(AttendanceSyncService $syncService)
+    public function handle(ZktecoAttendanceService $service): int
     {
+        $this->info('Iniciando Sincronizacion de Marcaciones...');
 
-        $this->info("Iniciando Sincronizacion de Marcaciones...");
+        $devices = Device::where('State', true)->get();
 
-        $results = $syncService->syncAllDevices();
+        if ($devices->isEmpty()) {
+            $this->warn('No hay dispositivos activos registrados.');
+            return self::SUCCESS;
+        }
 
-        foreach ($results as $result) {
-            $mensaje = "Dispositivo: {$result['device']} | Estado: {$result['status']} | Registros Nuevos: {$result['count']}";
+        $total = 0;
 
-            // Mostrar en consola
-            $this->line($mensaje);
-
-            // Guardar en log
-
-            Log::info($mensaje);
-
-            if (isset($result['message'])) {
-                $this->warn("Mensaje: {$result['message']}");
+        foreach ($devices as $device) {
+            try {
+                $saved = $service->sync($device);
+                $mensaje = "Dispositivo: {$device->name} | Estado: ok | Registros Nuevos: {$saved}";
+                $this->line($mensaje);
+                Log::info($mensaje);
+                $total += $saved;
+            } catch (\Throwable $e) {
+                $mensaje = "Dispositivo: {$device->name} | Estado: error | {$e->getMessage()}";
+                $this->error($mensaje);
+                Log::error($mensaje);
             }
         }
 
-        $this->info('Sincronizacion Completada.');
-        Log::info('Sincronizacion Completada.');
+        $this->info("Sincronizacion Completada. Total nuevas: {$total}");
+        Log::info("Sincronizacion Completada. Total nuevas: {$total}");
 
-
-        return 0;
+        return self::SUCCESS;
     }
 }

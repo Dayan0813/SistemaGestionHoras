@@ -66,8 +66,15 @@ class AreaScheduleQuery
                         ]);
                 }
             ])
+            ->orderByRaw('
+            CASE WHEN EXISTS(
+            SELECT 1 FROM coordinator_areas
+            WHERE coordinator_areas.area_id = employees.area_id
+            AND coordinator_areas.employee_uid = employees.uid
+            ) THEN 0 ELSE 1 END ASC
+            ')
             ->orderByName()
-            ->get(['uid', 'nombres', 'apellidos', 'contrato_id']);
+            ->get();
     }
 
     public static function activeEmployees(int $areaId, array $extraAreaIds = []): Collection

@@ -4,7 +4,8 @@ import EditEmployeeModal from '@/Components/EditarEmpleado';
 import EmployeeHoursModal from '@/Components/EmployeeHoursModal';
 import MainLayout from '@/Layouts/MainLayout';
 import { router, usePage } from '@inertiajs/react';
-import { ChevronDown, Clock, Funnel, Pencil, Plus, Trash2, UserRound } from 'lucide-react';
+import axios from 'axios';
+import { ChevronDown, Clock, Fingerprint, Funnel, Loader2, Pencil, Plus, Trash2, UserRound } from 'lucide-react';
 import React, { useState } from 'react';
 
 interface CurrentProps {
@@ -15,7 +16,31 @@ const Empleados = ({ currentRouteName }: CurrentProps) => {
     // 🔧 LÓGICA: ahora cargos y contratos vienen desde BD
     const { employees, stats, filters, areas, contrato, cargo, auth } = usePage().props as any;
     const canCreate = auth?.user?.permissions?.includes('empleados.crear') ?? false;
+    const canEdit = auth?.user?.permissions?.includes('empleados.editar') ?? false;
     const [isCreateOpen, setIsCreateOpen] = useState(false);
+
+    // =========================
+    // SYNC HUELLERO
+    // =========================
+    const [syncingUid, setSyncingUid] = useState<string | null>(null);
+    const [syncResult, setSyncResult] = useState<{ uid: string; ok: boolean; message: string; detail?: string } | null>(null);
+
+    const handleSyncHuellero = async (emp: any) => {
+        setSyncingUid(emp.uid);
+        setSyncResult(null);
+        try {
+            const res = await axios.post(route('empleados.syncHuellero', emp.id));
+            const detalle = (res.data.resultados ?? [])
+                .map((r: any) => `${r.device}: ${r.message}`)
+                .join(' | ');
+            setSyncResult({ uid: emp.uid, ok: res.data.success, message: res.data.message, detail: detalle });
+        } catch (e: any) {
+            const msg = e.response?.data?.message ?? 'Error al conectar con el huellero';
+            setSyncResult({ uid: emp.uid, ok: false, message: msg });
+        } finally {
+            setSyncingUid(null);
+        }
+    };
 
     // =========================
     // MODAL CONFIRMAR DELETE
@@ -94,6 +119,16 @@ const Empleados = ({ currentRouteName }: CurrentProps) => {
                 <div className="mb-4 flex items-start justify-between gap-4 rounded-lg border border-red-300 bg-red-50 p-4 text-sm text-red-700">
                     <span>{deleteError}</span>
                     <button onClick={() => setDeleteError(null)} className="font-bold text-red-700 hover:text-red-900">×</button>
+                </div>
+            )}
+
+            {syncResult && (
+                <div className={`mb-4 flex items-start justify-between gap-4 rounded-lg border p-4 text-sm ${syncResult.ok ? 'border-green-300 bg-green-50 text-green-800' : 'border-red-300 bg-red-50 text-red-700'}`}>
+                    <div>
+                        <p>{syncResult.message}</p>
+                        {syncResult.detail && <p className="mt-1 text-xs opacity-70">{syncResult.detail}</p>}
+                    </div>
+                    <button onClick={() => setSyncResult(null)} className="font-bold opacity-60 hover:opacity-100">×</button>
                 </div>
             )}
 
@@ -320,6 +355,19 @@ const Empleados = ({ currentRouteName }: CurrentProps) => {
                                     >
                                         <Clock size={20} className="mr-1" /> Horas
                                     </button>
+
+                                    {canEdit && (
+                                        <button
+                                            onClick={() => handleSyncHuellero(emp)}
+                                            disabled={syncingUid === emp.uid}
+                                            title="Registrar en huellero"
+                                            className="flex items-center rounded border border-purple-600 px-3 py-1 text-sm font-semibold text-purple-600 hover:bg-purple-600 hover:text-white disabled:opacity-50"
+                                        >
+                                            {syncingUid === emp.uid
+                                                ? <Loader2 size={16} className="animate-spin" />
+                                                : <Fingerprint size={16} />}
+                                        </button>
+                                    )}
 
                                     <button
                                         onClick={() => OpenEditModal(emp)}

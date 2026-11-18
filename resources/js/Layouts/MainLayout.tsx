@@ -58,17 +58,23 @@ export default function MainLayout({ children, RouteNavbar }: MainLayoutProps) {
     const roles: string[] = auth?.user?.roles ?? [];
     const permissions: string[] = auth?.user?.permissions ?? [];
 
-    const isAdmin = roles.includes('admin');
+    const isAdmin       = roles.includes('admin');
+    const isAdminNomina = roles.includes('admin_nomina');
     const canProgram = permissions.includes('programaciones.crear');
     const canViewProgram = permissions.includes('programaciones.ver');
     const canEmployees = permissions.includes('empleados.ver');
     const canAbsences = permissions.includes('ausencias.ver');
     const canMarkings = permissions.includes('marcaciones.ver');
+    const canConsolidados = permissions.includes('consolidados.ver');
     const canManageDevices = permissions.includes('dispositivos.gestionar');
 
     const [serviciosOpen, setServiciosOpen] = useState(false);
     const [adminOpen, setAdminOpen] = useState(false);
     const [sidebarOpen, setSidebarOpen] = useState(true);
+    const [gestionOpen, setGestionOpen] = useState(false);
+    const [programacionOpen, setProgramacionOpen] = useState(false);
+    const [asistenciaOpen, setAsistenciaOpen] = useState(false);
+    const [nominaOpen, setNominaOpen] = useState(false);
 
     return (
         <div className="flex h-screen overflow-hidden">
@@ -90,9 +96,9 @@ export default function MainLayout({ children, RouteNavbar }: MainLayoutProps) {
                 <div className="mx-4 mb-3 h-px bg-white/10" />
 
                 {/* Nav */}
-                <nav className={`flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto px-2 py-1 ${isAdmin ? 'mt-4' : 'mt-32'}`}>
+                <nav className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto px-2 py-1 mt-4">
 
-                    {isAdmin && (
+                    {(isAdmin || isAdminNomina) && (
                         <NavItem label="Inicio" active={RouteNavbar === 'inicio'} href={route('inicio')} />
                     )}
 
@@ -107,7 +113,7 @@ export default function MainLayout({ children, RouteNavbar }: MainLayoutProps) {
                         </NavGroup>
                     )}
 
-                    {canViewProgram && (
+                    {isAdmin && canViewProgram && (
                         <NavItem
                             label={canProgram ? 'Programación' : 'Ver Programaciones'}
                             active={RouteNavbar === 'programaciones'}
@@ -120,6 +126,9 @@ export default function MainLayout({ children, RouteNavbar }: MainLayoutProps) {
                             <NavGroup label="Administración" open={adminOpen} onToggle={() => setAdminOpen(o => !o)}>
                                 {canMarkings && (
                                     <NavItem label="Marcaciones"           active={RouteNavbar === 'markingslogs'}           href={route('markinglogs')} />
+                                )}
+                                {canMarkings && (
+                                    <NavItem label="Dashboard Asistencia"  active={RouteNavbar === 'asistencia-dashboard'}   href={route('asistencia-dashboard')} />
                                 )}
                                 {canEmployees && (
                                     <NavItem label="Empleados"             active={RouteNavbar === 'empleados'}              href={route('empleados')} />
@@ -142,26 +151,52 @@ export default function MainLayout({ children, RouteNavbar }: MainLayoutProps) {
                             </NavGroup>
                         ) : (
                             <>
+                                {/* Gestión */}
+                                {(canEmployees || permissions.includes('areas.ver')) && (
+                                    <NavGroup label="Gestión" open={gestionOpen} onToggle={() => setGestionOpen(o => !o)}>
+                                        {canEmployees && (
+                                            <NavItem label="Empleados" active={RouteNavbar === 'empleados'} href={route('empleados')} />
+                                        )}
+                                        {(canProgram || permissions.includes('areas.ver')) && (
+                                            <NavItem label="Áreas" active={RouteNavbar === 'areas'} href={route('areas')} />
+                                        )}
+                                    </NavGroup>
+                                )}
+
+                                {/* Programación */}
+                                {(canViewProgram || canAbsences) && (
+                                    <NavGroup label="Programación" open={programacionOpen} onToggle={() => setProgramacionOpen(o => !o)}>
+                                        {canViewProgram && (
+                                            <NavItem label={canProgram ? 'Programaciones' : 'Ver Programaciones'} active={RouteNavbar === 'programaciones'} href={route('programaciones')} />
+                                        )}
+                                        {canAbsences && (
+                                            <NavItem label="Ausencias" active={RouteNavbar === 'ausencias'} href={route('ausencias')} />
+                                        )}
+                                        {canAbsences && (
+                                            <NavItem label="Plan Vacacional" active={RouteNavbar === 'plan-vacaciones'} href={route('plan-vacaciones')} />
+                                        )}
+                                    </NavGroup>
+                                )}
+
+                                {/* Asistencia */}
                                 {canMarkings && (
-                                    <NavItem label="Marcaciones"           active={RouteNavbar === 'markingslogs'}           href={route('markinglogs')} />
+                                    <NavGroup label="Asistencia" open={asistenciaOpen} onToggle={() => setAsistenciaOpen(o => !o)}>
+                                        <NavItem label="Marcaciones"          active={RouteNavbar === 'markingslogs'}          href={route('markinglogs')} />
+                                        <NavItem label="Dashboard Asistencia" active={RouteNavbar === 'asistencia-dashboard'}  href={route('asistencia-dashboard')} />
+                                        <NavItem label="Cal. vs Marcaciones"  active={RouteNavbar === 'calendario-marcaciones'} href={route('calendario.marcaciones')} />
+                                        <NavItem label="Alertas"              active={RouteNavbar === 'alertas'}               href={route('alertas')} />
+                                    </NavGroup>
                                 )}
-                                {canEmployees && (
-                                    <NavItem label="Empleados"             active={RouteNavbar === 'empleados'}              href={route('empleados')} />
+
+                                {/* Nómina */}
+                                {canConsolidados && !roles.includes('coordinator') && (
+                                    <NavGroup label="Nómina" open={nominaOpen} onToggle={() => setNominaOpen(o => !o)}>
+                                        <NavItem label="Consolidados" active={RouteNavbar === 'consolidations'} href={route('consolidations.index')} />
+                                    </NavGroup>
                                 )}
-                                {canProgram && (
-                                    <NavItem label="Áreas"                 active={RouteNavbar === 'areas'}                  href={route('areas')} />
-                                )}
-                                {canMarkings && (
-                                    <NavItem label="Cal. vs Marcaciones"   active={RouteNavbar === 'calendario-marcaciones'}  href={route('calendario.marcaciones')} />
-                                )}
-                                {canMarkings && (
-                                    <NavItem label="Alertas"               active={RouteNavbar === 'alertas'}                href={route('alertas')} />
-                                )}
-                                {canAbsences && (
-                                    <NavItem label="Ausencias"             active={RouteNavbar === 'ausencias'}              href={route('ausencias')} />
-                                )}
+
                                 {canManageDevices && (
-                                    <NavItem label="Dispositivos"          active={RouteNavbar === 'devices'}                href={route('devices.index')} />
+                                    <NavItem label="Dispositivos" active={RouteNavbar === 'devices'} href={route('devices.index')} />
                                 )}
                             </>
                         )

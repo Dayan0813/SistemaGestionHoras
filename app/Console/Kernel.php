@@ -14,8 +14,7 @@ class Kernel extends ConsoleKernel
      */
     protected function schedule(Schedule $schedule): void
     {
-        // Prueba de tarea programada
-    
+        $schedule->command('zkteco:sync')->everyFifteenMinutes();
     }
 
     /**

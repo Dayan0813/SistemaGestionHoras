@@ -19,6 +19,7 @@ class WorkPositionController extends Controller
         // Trae también los inactivos: el frontend los necesita para poder
         // gestionarlos (editar, reactivar), igual que calendars.byArea.
         $positions = WorkPosition::where('area_id', $areaId)
+             ->orderByRaw("CASE WHEN LOWER (name) LIKE '%coordinador%'THEN 0 ELSE 1 END ASC")
             ->orderBy('attraction')
             ->orderBy('name')
             ->get(['id', 'area_id', 'attraction', 'name', 'active']);

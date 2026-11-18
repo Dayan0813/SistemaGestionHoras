@@ -12,6 +12,7 @@ use App\Http\Controllers\EmployeeAbsenceController;
 use App\Http\Controllers\EmployeeCatalogsController;
 use App\Http\Controllers\EmployeeController;
 use App\Http\Controllers\HolidayController;
+use App\Http\Controllers\CalendarioMarcacionesController;
 use App\Http\Controllers\MarkingLogController;
 use App\Http\Controllers\OperatingCalendarController;
 use App\Http\Controllers\ProgramationsController;
@@ -19,6 +20,9 @@ use App\Http\Controllers\WorkConsolidationController;
 use App\Http\Controllers\WorkPositionController;
 use App\Models\Device;
 use Illuminate\Support\Facades\Auth;
+use App\Http\Controllers\AlertasController;
+use App\Http\Controllers\ZktecoSyncController;
+use App\Http\Controllers\ShiftSwapController;
 
 /**
  * =====================================
@@ -78,7 +82,7 @@ Route::middleware('auth')->get('/dashboard', function () {
     }
 
     if ($user->hasRole('admin_nomina')) {
-        return redirect()->route('empleados');
+        return redirect()->route('inicio');
     }
 
     if ($user->hasRole('aux_th')) {
@@ -103,12 +107,117 @@ Route::middleware('auth')->get('/dashboard', function () {
 // se redirige a su página correspondiente (misma lógica que /dashboard) en vez
 // de recibir un 403 al entrar a la URL base del sitio.
 Route::middleware('auth')->get('/', function () {
-    if (!auth()->user()->hasRole('admin')) {
+    $user = auth()->user();
+    $isAdmin       = $user->hasRole('admin');
+    $isAdminNomina = $user->hasRole('admin_nomina');
+
+    if (!$isAdmin && !$isAdminNomina) {
         return redirect()->route('dashboard');
+    }
+
+    $today   = \Carbon\Carbon::today();
+    $from    = $today->copy()->subDays(29)->toDateString();
+    $to      = $today->toDateString();
+    $mesActual = $today->format('Y-m');
+
+    // --- Datos para admin (marcaciones) ---
+    $trendData = [];
+    $areaData  = [];
+    if ($isAdmin) {
+        $attendanceByDay = \DB::table('marking_logs')
+            ->selectRaw('fecha, COUNT(DISTINCT empleado_uid) as presentes')
+            ->whereBetween('fecha', [$from, $to])
+            ->groupBy('fecha')->orderBy('fecha')->get()->keyBy('fecha');
+
+        for ($i = 29; $i >= 0; $i--) {
+            $day = $today->copy()->subDays($i)->toDateString();
+            $trendData[] = [
+                'fecha'     => \Carbon\Carbon::parse($day)->locale('es')->isoFormat('D MMM'),
+                'presentes' => (int) ($attendanceByDay->get($day)?->presentes ?? 0),
+            ];
+        }
+
+        $byArea = \DB::table('marking_logs as ml')
+            ->join('employees as e', 'e.uid', '=', 'ml.empleado_uid')
+            ->join('areas as a', 'a.id', '=', 'e.area_id')
+            ->selectRaw('a.nombre as area, COUNT(DISTINCT ml.empleado_uid) as presentes')
+            ->whereBetween('ml.fecha', [$from, $to])
+            ->whereNotNull('e.area_id')
+            ->groupBy('a.id', 'a.nombre')->orderByDesc('presentes')->limit(12)->get();
+
+        $totalByArea = \DB::table('employees')
+            ->selectRaw('area_id, COUNT(*) as total')->where('estado', 'Activo')
+            ->whereNotNull('area_id')->groupBy('area_id')->get()->keyBy('area_id');
+
+        $areaData = $byArea->map(function ($row) use ($totalByArea) {
+            $areaId = \DB::table('areas')->where('nombre', $row->area)->value('id');
+            return [
+                'area'      => $row->area,
+                'presentes' => (int) $row->presentes,
+                'faltas'    => max(0, ($totalByArea->get($areaId)?->total ?? 0) - (int) $row->presentes),
+            ];
+        });
+    }
+
+    // --- Datos para admin_nomina (horas de consolidados) ---
+    $horasTrendData = [];
+    $horasAreaData  = [];
+    $statsNomina    = [];
+    if ($isAdminNomina) {
+        $horasSum = 'ordinary_day + ordinary_night + ordinary_festive_day + ordinary_festive_night + extra_day + extra_night + extra_festive_day + extra_festive_night';
+
+        // Tendencia: horas totales consolidadas por semana (week_start) últimos 30 días
+        $horasByWeek = \DB::table('work_consolidations')
+            ->selectRaw("week_start as fecha, SUM($horasSum) as total_horas")
+            ->whereBetween('week_start', [$from, $to])
+            ->groupBy('week_start')->orderBy('week_start')->get()->keyBy('fecha');
+
+        for ($i = 29; $i >= 0; $i--) {
+            $day = $today->copy()->subDays($i)->toDateString();
+            // Mostrar solo los lunes (inicio de semana) para no saturar
+            if ($today->copy()->subDays($i)->dayOfWeek !== 1) continue;
+            $horasTrendData[] = [
+                'fecha' => \Carbon\Carbon::parse($day)->locale('es')->isoFormat('D MMM'),
+                'horas' => round((float) ($horasByWeek->get($day)?->total_horas ?? 0), 1),
+            ];
+        }
+
+        // Horas por área este mes
+        $horasAreaData = \DB::table('work_consolidations as wc')
+            ->join('employees as e', 'e.uid', '=', 'wc.employee_uid')
+            ->join('areas as a', 'a.id', '=', 'e.area_id')
+            ->selectRaw("a.nombre as area, SUM($horasSum) as total_horas")
+            ->whereYear('wc.week_start', $today->year)
+            ->whereMonth('wc.week_start', $today->month)
+            ->whereNotNull('e.area_id')
+            ->groupBy('a.id', 'a.nombre')->orderByDesc('total_horas')->limit(15)->get()
+            ->map(fn($r) => ['area' => $r->area, 'horas' => round((float) $r->total_horas, 1)])->values();
+
+        // Tarjetas resumen
+        $statsNomina = [
+            'totalEmpleados'  => \App\Models\Employee::where('estado', 'Activo')->count(),
+            'totalAreas'      => \App\Models\area::count(),
+            'horasMes'        => round((float) \DB::table('work_consolidations')
+                ->whereYear('week_start', $today->year)
+                ->whereMonth('week_start', $today->month)
+                ->sum(\DB::raw($horasSum)), 1),
+            'empleadosConConsolidado' => \DB::table('work_consolidations')
+                ->whereYear('week_start', $today->year)
+                ->whereMonth('week_start', $today->month)
+                ->distinct('employee_uid')->count('employee_uid'),
+        ];
     }
 
     return Inertia::render('Inicio', [
         'currentRouteName' => 'inicio',
+        'isAdminNomina'    => $isAdminNomina,
+        // Admin: gráficas de asistencia
+        'trendData'        => $trendData,
+        'areaData'         => $areaData,
+        // Admin nómina: gráficas de horas
+        'horasTrendData'   => $horasTrendData,
+        'horasAreaData'    => $horasAreaData,
+        'statsNomina'      => $statsNomina,
     ]);
 })->name('inicio');
 
@@ -191,7 +300,7 @@ Route::middleware(['auth', 'permission:programaciones.ver'])->group(function () 
     // asistente de Programaciones y el plan de vacaciones los consultan para marcar días no
     // hábiles. Antes solo era accesible para admin; cualquiera con acceso a programaciones
     // puede necesitarlos (coordinadores incluidos).
-    Route::get('/holidays/range', [HolidayController::class, 'byRange']);
+    Route::get('/holidays/range', [HolidayController::class, 'byRange'])->name('holidays.range');
 
     // Programaciones vista principal
     Route::get('/programaciones', function () {
@@ -248,6 +357,9 @@ Route::middleware(['auth', 'permission:programaciones.ver'])->group(function () 
 
 Route::middleware(['auth', 'permission:ausencias.ver'])->group(function () {
     Route::get('/ausencias', [EmployeeAbsenceController::class, 'index'])->name('ausencias');
+    Route::get('/reporte-ausencia', function () {
+        return Inertia::render('ReporteAusencia', ['currentRouteName' => 'reporte-ausencia']);
+    })->name('reporte-ausencia');
     Route::get('/ausencias/schedule', [EmployeeAbsenceController::class, 'schedule'])->name('ausencias.schedule');
     Route::get('/ausencias/active-by-area', [EmployeeAbsenceController::class, 'activeByArea'])->name('ausencias.activeByArea');
 
@@ -260,11 +372,38 @@ Route::middleware(['auth', 'permission:ausencias.ver'])->group(function () {
     Route::get('/ausencias/plan-anual', function () {
         $user = auth()->user()->loadMissing('employee');
         $isAdmin = $user->hasRole('admin');
-        // aux_admin_th y aux_th no tienen área propia — igual que en /programaciones y
-        // /ausencias, en vez de bloquear con 403 se les da un selector para consultar (solo
-        // lectura) el plan de UNA área a la vez, nunca todas mezcladas.
-        $isMultiAreaReadOnly = $user->hasRole('aux_admin_th') || $user->hasRole('aux_th');
-        $areaId = $isAdmin ? null : ($isMultiAreaReadOnly ? request()->integer('area') ?: null : $user->employee?->area_id);
+
+        // aux_admin_th y aux_th no tienen área propia: selector de cualquier área.
+        $isAuxMulti = $user->hasRole('aux_admin_th') || $user->hasRole('aux_th');
+
+        // Coordinador con varias áreas en coordinator_areas: selector restringido a sus áreas.
+        $coordinatorAreaIds = [];
+        $isCoordinatorMulti = false;
+        if (!$isAdmin && !$isAuxMulti && $user->hasRole('coordinator')) {
+            $coordinatorAreaIds = $user->coordinatorAreaIds();
+            $isCoordinatorMulti = count($coordinatorAreaIds) > 1;
+        }
+
+        // Cualquier rol con selector de área recarga la página con ?area=
+        $isMultiAreaReadOnly = $isAuxMulti || $isCoordinatorMulti;
+
+        if ($isAdmin) {
+            $areaId = null;
+        } elseif ($isCoordinatorMulti) {
+            $areaId = request()->integer('area') ?: null;
+            // Validar que el área pedida pertenezca al coordinador
+            if ($areaId && !in_array($areaId, $coordinatorAreaIds, true)) {
+                abort(403);
+            }
+        } elseif ($isAuxMulti) {
+            $areaId = request()->integer('area') ?: null;
+        } elseif ($user->hasRole('coordinator') && !empty($coordinatorAreaIds)) {
+            // Coordinador con una sola área en coordinator_areas
+            $areaId = $coordinatorAreaIds[0];
+        } else {
+            // Fallback: área del empleado
+            $areaId = $user->employee?->area_id;
+        }
 
         if (!$isAdmin && !$isMultiAreaReadOnly && !$areaId) {
             abort(403, 'Usuario sin área asignada');
@@ -283,20 +422,36 @@ Route::middleware(['auth', 'permission:ausencias.ver'])->group(function () {
             $employeesQuery->whereRaw('1 = 0');
         }
 
+        // Las áreas disponibles en el selector dependen del rol
+        $allAreas = null;
+        if ($isAdmin) {
+            $allAreas = area::orderBy('nombre')->get(['id', 'nombre']);
+        } elseif ($isCoordinatorMulti) {
+            $allAreas = area::whereIn('id', $coordinatorAreaIds)->orderBy('nombre')->get(['id', 'nombre']);
+        } elseif ($isAuxMulti) {
+            $allAreas = area::orderBy('nombre')->get(['id', 'nombre']);
+        }
+
+        // Nombre del área para coordinadores con una sola área: se muestra como etiqueta
+        // de solo lectura en el frontend (no selector) para confirmar qué área gestionan.
+        $currentAreaName = null;
+        if (!$isAdmin && !$isMultiAreaReadOnly && $areaId) {
+            $currentAreaName = area::where('id', $areaId)->value('nombre');
+        }
+
         return Inertia::render('PlanVacaciones', [
             'currentRouteName' => 'plan-vacaciones',
             'employees' => $employeesQuery->with([
                 'contrato:id,name',
-                // Tandas de vacaciones ya planificadas (activas) — para mostrar el rango de
-                // fechas de cada una en la tabla, no solo el saldo restante.
                 'absences' => fn ($q) => $q->where('type', 'vacaciones')->where('status', 'Activa')->orderBy('start_date'),
             ])
                 ->orderByName()
                 ->get(['uid', 'nombres', 'apellidos', 'contrato_id', 'dias_vacaciones_disponibles', 'area_id']),
             'highSeasonRanges' => \App\Services\OperatingCalendar::highSeasonRanges(),
             'vacationReminderMonths' => \App\Models\CompanySetting::get('vacation_reminder_months', 3),
-            'allAreas' => ($isAdmin || $isMultiAreaReadOnly) ? area::orderBy('nombre')->get(['id', 'nombre']) : null,
+            'allAreas' => $allAreas,
             'selectedArea' => $isMultiAreaReadOnly ? $areaId : null,
+            'currentAreaName' => $currentAreaName,
         ]);
     })->name('plan-vacaciones');
 });
@@ -375,6 +530,16 @@ Route::middleware(['auth', 'permission:programaciones.editar', 'throttle:300,1']
     Route::post('/programations/bulk-override', [ProgramationsController::class, 'bulkOverride'])->name('programations.bulkOverride');
 });
 
+Route::middleware(['auth', 'permission:programaciones.ver'])->group(function () {
+    Route::get('/cambios-turno', [ShiftSwapController::class, 'index'])->name('shiftSwaps.index');
+    Route::get('/cambios-turno/swaps', [ShiftSwapController::class, 'byEmployee'])->name('shiftSwaps.byEmployee');
+});
+
+Route::middleware(['auth', 'permission:programaciones.crear'])->group(function () {
+    Route::post('/cambios-turno', [ShiftSwapController::class, 'store'])->name('shiftSwaps.store');
+    Route::delete('/cambios-turno/{shiftSwap}', [ShiftSwapController::class, 'destroy'])->name('shiftSwaps.destroy');
+});
+
 Route::middleware(['auth', 'permission:empleados.ver'])->group(function () {
     Route::get('/empleados', [EmployeeController::class, 'index'])->name('empleados');
     Route::get('/empleados/{uid}/perfil', [EmployeeController::class, 'profile'])->name('empleados.perfil');
@@ -393,6 +558,7 @@ Route::middleware(['auth', 'permission:empleados.crear'])->group(function () {
 
 Route::middleware(['auth', 'permission:empleados.editar'])->group(function () {
     Route::put('/empleados/{employee}', [EmployeeController::class, 'update'])->name('empleados.update');
+    Route::post('/empleados/{employee}/sync-huellero', [ZktecoSyncController::class, 'pushEmployee'])->name('empleados.syncHuellero');
 });
 
 Route::middleware(['auth', 'permission:empleados.eliminar'])->group(function () {
@@ -412,9 +578,166 @@ Route::middleware(['auth', 'permission:consolidados.ver'])->group(function () {
 
 Route::middleware(['auth', 'permission:consolidados.generar'])->group(function () {
     Route::post('/WorkConsolidation/generate-bulk', [WorkConsolidationController::class, 'generateBulk'])->name('consolidations.generate');
+    
 });
 
 Route::middleware(['auth', 'permission:marcaciones.ver'])->group(function () {
+    Route::get('/alertas/debug', [AlertasController::class, 'debug'])->name('alertas.debug');
+    Route::get('/alertas/data', [AlertasController::class, 'data'])->name('alertas.data');
+
+    Route::get('/asistencia-dashboard', function () {
+        $today = \Carbon\Carbon::today();
+        $from  = $today->copy()->subDays(29)->toDateString();
+        $to    = $today->toDateString();
+
+        // Tarjetas resumen
+        $presentesHoy   = \DB::table('marking_logs')->whereDate('fecha', $today)->distinct('empleado_uid')->count('empleado_uid');
+        $presentesAyer  = \DB::table('marking_logs')->whereDate('fecha', $today->copy()->subDay())->distinct('empleado_uid')->count('empleado_uid');
+        $marcacionesHoy = \DB::table('marking_logs')->whereDate('fecha', $today)->count();
+
+        // Programados para hoy: programaciones activas cuyo rango cubre hoy
+        // y cuyo work_days incluye el isoWeekday de hoy (1=Lun…7=Dom), o work_days es NULL.
+        $isoWeekday = (int) $today->isoWeekday();
+        $programadosHoy = \DB::table('programations')
+            ->where('status', 'Programado')
+            ->where('start_date', '<=', $today->toDateString())
+            ->where('end_date',   '>=', $today->toDateString())
+            ->where(function ($q) use ($isoWeekday) {
+                $q->whereNull('work_days')
+                  ->orWhereRaw('JSON_CONTAINS(work_days, ?)', [(string) $isoWeekday]);
+            })
+            ->distinct('employee_uid')
+            ->count('employee_uid');
+
+        $porcentajeHoy  = $programadosHoy > 0 ? round($presentesHoy / $programadosHoy * 100, 1) : 0;
+
+        // Sin marcar: programados hoy que no tienen ninguna marcación hoy
+        $sinMarcarHoy = max(0, $programadosHoy - $presentesHoy);
+
+        // Marcaron sin turno: tienen marcación hoy pero NO tienen programación activa hoy
+        $uidsConProgramacionHoy = \DB::table('programations')
+            ->where('status', 'Programado')
+            ->where('start_date', '<=', $today->toDateString())
+            ->where('end_date',   '>=', $today->toDateString())
+            ->where(function ($q) use ($isoWeekday) {
+                $q->whereNull('work_days')
+                  ->orWhereRaw('JSON_CONTAINS(work_days, CAST(? AS JSON))', [$isoWeekday]);
+            })
+            ->pluck('employee_uid')->unique()->toArray();
+
+        $sinTurnoHoy = \DB::table('marking_logs')
+            ->whereDate('fecha', $today->toDateString())
+            ->whereNotIn('empleado_uid', $uidsConProgramacionHoy)
+            ->distinct('empleado_uid')
+            ->count('empleado_uid');
+
+        // Tardanzas hoy: primera marcación del empleado > hora_entrada + 15 min
+        $tardanzasHoy = \DB::table('programations as p')
+            ->join('calendars as c', 'c.id', '=', 'p.calendar_id')
+            ->join(\DB::raw('(SELECT empleado_uid, MIN(hora) as primera_marca FROM marking_logs WHERE fecha = "' . $today->toDateString() . '" GROUP BY empleado_uid) as ml'), 'ml.empleado_uid', '=', 'p.employee_uid')
+            ->where('p.status', 'Programado')
+            ->where('p.start_date', '<=', $today->toDateString())
+            ->where('p.end_date',   '>=', $today->toDateString())
+            ->where(function ($q) use ($isoWeekday) {
+                $q->whereNull('p.work_days')
+                  ->orWhereRaw('JSON_CONTAINS(p.work_days, ?)', [(string) $isoWeekday]);
+            })
+            ->whereRaw('ml.primera_marca > ADDTIME(c.hora_entrada, "00:15:00")')
+            ->whereNotNull('c.hora_entrada')
+            ->distinct('p.employee_uid')
+            ->count('p.employee_uid');
+
+        // Ausencias activas hoy
+        $ausenciasHoy = \DB::table('employee_absences')
+            ->where('status', 'Activa')
+            ->where('start_date', '<=', $today->toDateString())
+            ->where('end_date',   '>=', $today->toDateString())
+            ->count();
+
+        // Ausencias por tipo últimos 30 días (para gráfica de dona)
+        $ausenciasPorTipo = \DB::table('employee_absences')
+            ->selectRaw('type, COUNT(*) as total')
+            ->where('start_date', '>=', $from)
+            ->where('start_date', '<=', $to)
+            ->groupBy('type')
+            ->orderByDesc('total')
+            ->get();
+
+        // Marcaciones por hora del día hoy (histograma)
+        $marcacionesPorHora = \DB::table('marking_logs')
+            ->selectRaw('HOUR(hora) as hora, COUNT(*) as total')
+            ->whereDate('fecha', $today)
+            ->groupBy(\DB::raw('HOUR(hora)'))
+            ->orderBy('hora')
+            ->get()
+            ->keyBy('hora');
+
+        $horaData = [];
+        for ($h = 5; $h <= 22; $h++) {
+            $horaData[] = [
+                'hora'  => str_pad($h, 2, '0', STR_PAD_LEFT) . ':00',
+                'total' => (int) ($marcacionesPorHora->get($h)?->total ?? 0),
+            ];
+        }
+
+        // Línea de tendencia: últimos 30 días
+        $byDay = \DB::table('marking_logs')
+            ->selectRaw('fecha, COUNT(DISTINCT empleado_uid) as presentes')
+            ->whereBetween('fecha', [$from, $to])
+            ->groupBy('fecha')
+            ->orderBy('fecha')
+            ->get()->keyBy('fecha');
+
+        $trendData = [];
+        for ($i = 29; $i >= 0; $i--) {
+            $day = $today->copy()->subDays($i)->toDateString();
+            $trendData[] = [
+                'fecha'     => \Carbon\Carbon::parse($day)->locale('es')->isoFormat('D MMM'),
+                'presentes' => (int) ($byDay->get($day)?->presentes ?? 0),
+            ];
+        }
+
+        // Barras por área: todas las áreas con empleados activos
+        $totalByArea = \DB::table('employees as e')
+            ->join('areas as a', 'a.id', '=', 'e.area_id')
+            ->selectRaw('a.id as area_id, a.nombre as area, COUNT(*) as total')
+            ->where('e.estado', 'Activo')
+            ->whereNotNull('e.area_id')
+            ->groupBy('a.id', 'a.nombre')
+            ->orderBy('a.nombre')
+            ->get();
+
+        $presentesByArea = \DB::table('marking_logs as ml')
+            ->join('employees as e', 'e.uid', '=', 'ml.empleado_uid')
+            ->selectRaw('e.area_id, COUNT(DISTINCT ml.empleado_uid) as presentes')
+            ->whereBetween('ml.fecha', [$from, $to])
+            ->whereNotNull('e.area_id')
+            ->groupBy('e.area_id')
+            ->get()->keyBy('area_id');
+
+        $areaData = $totalByArea->map(fn($row) => [
+            'area'      => $row->area,
+            'presentes' => (int) ($presentesByArea->get($row->area_id)?->presentes ?? 0),
+            'ausentes'  => max(0, $row->total - (int) ($presentesByArea->get($row->area_id)?->presentes ?? 0)),
+        ])->values();
+
+        return Inertia::render('AsistenciaDashboard', [
+            'currentRouteName' => 'asistencia-dashboard',
+            'presentesHoy'      => $presentesHoy,
+            'presentesAyer'     => $presentesAyer,
+            'marcacionesHoy'    => $marcacionesHoy,
+            'programadosHoy'    => $programadosHoy,
+            'porcentajeHoy'     => $porcentajeHoy,
+            'sinMarcarHoy'      => $sinMarcarHoy,
+            'sinTurnoHoy'       => $sinTurnoHoy,
+            'tardanzasHoy'      => $tardanzasHoy,
+            'ausenciasHoy'      => $ausenciasHoy,
+            'ausenciasPorTipo'  => $ausenciasPorTipo,
+            'horaData'          => $horaData,
+            'trendData'        => $trendData,
+            'areaData'         => $areaData,
+        ]);
+    })->name('asistencia-dashboard');
     Route::get('/Markings', function () {
         return Inertia::render('MarkingsLogs', [
             'currentRouteName' => 'markinglogs',
@@ -423,8 +746,23 @@ Route::middleware(['auth', 'permission:marcaciones.ver'])->group(function () {
     })->name('markinglogs');
 
     Route::get('/calendario-marcaciones', function () {
-        return Inertia::render('CalendarioVsMarcaciones', ['currentRouteName' => 'calendario-marcaciones']);
+        $employees = \App\Models\Employee::activos()
+            ->with(['contrato:id,name'])
+            ->orderByName()
+            ->get(['uid', 'nombres', 'apellidos', 'area_id', 'contrato_id']);
+        $areas = \App\Models\area::orderBy('nombre')->get(['id', 'nombre']);
+        return Inertia::render('CalendarioVsMarcaciones', [
+            'currentRouteName' => 'calendario-marcaciones',
+            'employees' => $employees,
+            'areas' => $areas,
+        ]);
     })->name('calendario.marcaciones');
+
+    Route::get('/calendario-marcaciones/data', [CalendarioMarcacionesController::class, 'data'])
+        ->name('calendario.marcaciones.data');
+
+    Route::get('/calendario-marcaciones/swaps', [ShiftSwapController::class, 'byEmployee'])
+        ->name('calendario.marcaciones.swaps');
 
     Route::get('/alertas', function () {
         return Inertia::render('Alertas', ['currentRouteName' => 'alertas']);

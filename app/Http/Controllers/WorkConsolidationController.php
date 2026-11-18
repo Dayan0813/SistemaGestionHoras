@@ -34,9 +34,9 @@ class WorkConsolidationController extends Controller
         // criterio que Programaciones/Calendarios/Puestos): antes esta
         // pantalla mostraba empleados y consolidados de TODA la empresa.
         $user = auth()->user();
-        $areaId = $user->hasRole('admin') ? null : $user->employee?->area_id;
+        $areaId = $user->hasRole('admin') || $user->hasRole('admin_nomina') ? null : $user->employee?->area_id;
 
-        if (!$user->hasRole('admin') && !$areaId) {
+        if (!$user->hasRole('admin') && !$user->hasRole('admin_nomina') && !$areaId) {
             abort(403, 'Usuario sin empleado asociado');
         }
 
@@ -133,9 +133,9 @@ class WorkConsolidationController extends Controller
     public function generator()
     {
         $user = auth()->user();
-        $areaId = $user->hasRole('admin') ? null : $user->employee?->area_id;
+        $areaId = $user->hasRole('admin') || $user->hasRole('admin_nomina') ? null : $user->employee?->area_id;
 
-        if (!$user->hasRole('admin') && !$areaId) {
+        if (!$user->hasRole('admin') && !$user->hasRole('admin_nomina') && !$areaId) {
             abort(403, 'Usuario sin empleado asociado');
         }
 
@@ -241,7 +241,7 @@ class WorkConsolidationController extends Controller
         //    todo el que no sea admin queda limitado a su propia área)
         // ==========================================================
 
-        if ($mode === 'universal' && !auth()->user()->hasRole('admin')) {
+        if ($mode === 'universal' && !auth()->user()->hasRole('admin') && !auth()->user()->hasRole('admin_nomina')) {
             abort(403, 'Solo un administrador puede generar el consolidado universal.');
         }
 
@@ -331,9 +331,9 @@ class WorkConsolidationController extends Controller
     public function export(Request $request)
     {
         $user = auth()->user();
-        $areaId = $user->hasRole('admin') ? null : $user->employee?->area_id;
+        $areaId = $user->hasRole('admin') || $user->hasRole('admin_nomina') ? null : $user->employee?->area_id;
 
-        if (!$user->hasRole('admin') && !$areaId) {
+        if (!$user->hasRole('admin') && !$user->hasRole('admin_nomina') && !$areaId) {
             abort(403, 'Usuario sin empleado asociado');
         }
 

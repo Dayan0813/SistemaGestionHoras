@@ -246,12 +246,20 @@ class AreaController extends Controller
             $assignedIds = $user->coordinatorAreaIds();
             if (!empty($assignedIds)) {
                 if (!in_array($area->id, $assignedIds, true)) {
-                    abort(403, 'No puedes acceder a esta área');
+                    return redirect()
+                        ->route('areas.show', $assignedIds[0])
+                        ->with('warning', 'No tienes acceso a esa área.');
                 }
             } else {
                 // Fallback: área única del employee
                 if ($area->id !== (int) $user->employee?->area_id) {
-                    abort(403, 'No puedes acceder a esta área');
+                    $fallbackId = $user->employee?->area_id;
+                    if ($fallbackId) {
+                        return redirect()
+                            ->route('areas.show', $fallbackId)
+                            ->with('warning', 'No tienes acceso a esa área.');
+                    }
+                    abort(403, 'No tienes un área asignada.');
                 }
             }
         }

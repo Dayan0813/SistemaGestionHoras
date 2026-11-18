@@ -18,6 +18,7 @@ export default function ShiftPickerPopover({
     onPick,
     onClear,
     onClose,
+    dayLabel,
 }: {
     rect: AnchorRect;
     calendars: Calendar[];
@@ -29,6 +30,7 @@ export default function ShiftPickerPopover({
     onPick: (calendarId: number) => void;
     onClear: () => void;
     onClose: () => void;
+    dayLabel?: string;
 }) {
     const centerX = rect.left + rect.width / 2;
     const left = Math.min(Math.max(centerX, 70), window.innerWidth - 70);
@@ -46,6 +48,9 @@ export default function ShiftPickerPopover({
                 style={{ position: 'fixed', zIndex: 50, ...style }}
                 className="rounded-md border border-gray-200 bg-white p-2 shadow-lg"
             >
+                {dayLabel && (
+                    <p className="mb-2 text-[11px] font-bold text-gray-700">{dayLabel}</p>
+                )}
                 {activePositions.length > 0 && onPickPosition && (
                     <div className="mb-2">
                         <p className="mb-1 text-[10px] font-semibold text-gray-400 uppercase tracking-wide">Puesto</p>

@@ -20,7 +20,7 @@ class MarkingLog extends Model
     protected $casts = [
         'timestamp' => 'datetime',
         'fecha'     => 'date',
-        'hora'      => 'datetime:H:i:s',
+        'hora'      => 'string',
         'raw'       => 'array',
     ];
 

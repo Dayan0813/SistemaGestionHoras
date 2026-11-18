@@ -1,6 +1,6 @@
 import { Link, usePage } from '@inertiajs/react';
 import axios from 'axios';
-import { Plus } from 'lucide-react';
+import { Plus, Search } from 'lucide-react';
 import { useState } from 'react';
 import CreateAreaModal from './CreateAreaModal';
 
@@ -51,6 +51,7 @@ export default function Index({
     vacationReminderMonths: initialVacationReminderMonths,
 }: Props) {
     const [showCreate, setShowCreate] = useState(false);
+    const [search, setSearch] = useState('');
     const { flash, auth } = usePage().props as unknown as { flash?: { success?: string }; auth?: { user?: { permissions?: string[] } } };
     const canManageAreas = auth?.user?.permissions?.includes('areas.gestionar') ?? false;
 
@@ -139,8 +140,19 @@ export default function Index({
                 </div>
             )}
 
+            <div className="mb-6 relative">
+                <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" size={16} />
+                <input
+                    type="text"
+                    placeholder="Buscar área..."
+                    value={search}
+                    onChange={(e) => setSearch(e.target.value)}
+                    className="w-full rounded-lg border border-gray-200 bg-white py-2.5 pl-9 pr-4 text-sm text-gray-700 placeholder-gray-400 focus:border-[#a81c24] focus:outline-none"
+                />
+            </div>
+
             <div className="grid grid-cols-1 gap-6 md:grid-cols-3">
-                {areas.map((area) => (
+                {areas.filter((a) => a.nombre.toLowerCase().includes(search.toLowerCase()) || (a.centro_costo ?? '').toLowerCase().includes(search.toLowerCase())).map((area) => (
                     <Link
                         key={area.id}
                         href={route('areas.show', area.id)}

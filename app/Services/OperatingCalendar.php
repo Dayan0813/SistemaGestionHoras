@@ -57,6 +57,11 @@ class OperatingCalendar
             return false;
         }
 
+        // Los festivos el parque abre aunque caigan en lunes o martes.
+        if (\App\Support\ColombianHolidays::isHoliday($date->toDateString())) {
+            return false;
+        }
+
         return !ShiftHours::isHighSeasonDate($date, $highSeasonRanges ?? self::highSeasonRanges());
     }
 

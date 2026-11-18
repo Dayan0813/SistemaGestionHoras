@@ -8,7 +8,7 @@ class CoordinatorArea extends Model
 {
     protected $table = 'coordinator_areas';
 
-    protected $fillable = ['user_id', 'area_id'];
+    protected $fillable = ['user_id', 'area_id', 'employee_uid'];
 
     public function user()
     {

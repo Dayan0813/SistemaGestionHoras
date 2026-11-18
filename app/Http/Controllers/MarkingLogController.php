@@ -13,9 +13,6 @@ class MarkingLogController extends Controller
     
     public function streamGlobal()
     {
-        if (!auth()->check() || !auth()->user()->hasPermission('marcaciones.sincronizar')) {
-            abort(403);
-        }
 
         return response()->stream(function () {
 
@@ -32,7 +29,7 @@ class MarkingLogController extends Controller
                 'message' => 'Iniciando sincronización GLOBAL...'
             ]);
 
-            $devices = Device::where('state', true)->get();
+            $devices = Device::where('State', true)->get();
 
             if ($devices->isEmpty()) {
 
@@ -366,7 +363,8 @@ class MarkingLogController extends Controller
                             // =============================================
 
                             $dt = Carbon::parse(
-                                $timestamp
+                                $timestamp,
+                                config('app.timezone')
                             );
 
 
@@ -378,10 +376,6 @@ class MarkingLogController extends Controller
                                 'empleado_uid',
                                 $employee->uid
                             )
-                                ->where(
-                                    'device_id',
-                                    $device->id
-                                )
                                 ->where(
                                     'timestamp',
                                     $dt
@@ -530,12 +524,12 @@ class MarkingLogController extends Controller
                     $totalNuevas
             ]);
 
-            $this->sendEvent('log', [
-                'type' => 'error',
-                'message' =>
-                    "Errores: " .
-                    $totalErrores
-            ]);
+            if ($totalErrores > 0) {
+                $this->sendEvent('log', [
+                    'type' => 'error',
+                    'message' => "Errores: {$totalErrores}",
+                ]);
+            }
 
 
             // =========================================================
@@ -581,10 +575,6 @@ class MarkingLogController extends Controller
      */
     public function streamOnly(Device $device)
     {
-        if (!auth()->check() || !auth()->user()->hasPermission('marcaciones.sincronizar')) {
-            abort(403);
-        }
-
         return response()->stream(function () use ($device) {
 
             $totalEmpleadosNuevos = 0;
@@ -780,18 +770,24 @@ class MarkingLogController extends Controller
 
                         else {
 
-                            $employee->update([
+                            $data = [];
 
-                                'name' =>
-                                    $name,
+                            if ($name !== '' && $employee->name !== $name) {
+                                $data['name'] = $name;
+                            }
 
-                                'cardno' =>
-                                    $cardno
-                                    ?: $employee->cardno,
+                            if ($cardno !== null && $cardno !== '' && $employee->cardno !== $cardno) {
+                                $data['cardno'] = $cardno;
+                            }
 
-                                'dispositivo' =>
-                                    $device->id,
-                            ]);
+                            if (empty($employee->dispositivo)) {
+                                $data['dispositivo'] = $device->id;
+                            }
+
+                            if (!empty($data)) {
+                                $employee->update($data);
+                                $totalEmpleadosActualizados++;
+                            }
                         }
 
                     } catch (\Throwable $e) {
@@ -884,7 +880,8 @@ class MarkingLogController extends Controller
 
                         $dt =
                             Carbon::parse(
-                                $timestamp
+                                $timestamp,
+                                config('app.timezone')
                             );
 
 
@@ -896,10 +893,6 @@ class MarkingLogController extends Controller
                             MarkingLog::where(
                                 'empleado_uid',
                                 $employee->uid
-                            )
-                            ->where(
-                                'device_id',
-                                $device->id
                             )
                             ->where(
                                 'timestamp',
@@ -1027,12 +1020,12 @@ class MarkingLogController extends Controller
                     $totalNuevas
             ]);
 
-            $this->sendEvent('log', [
-                'type' => 'error',
-                'message' =>
-                    "Errores: " .
-                    $totalErrores
-            ]);
+            if ($totalErrores > 0) {
+                $this->sendEvent('log', [
+                    'type' => 'error',
+                    'message' => "Errores: {$totalErrores}",
+                ]);
+            }
 
 
             $this->sendEvent('end', [

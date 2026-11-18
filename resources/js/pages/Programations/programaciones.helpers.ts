@@ -13,8 +13,8 @@ export const DEFAULT_CLOSED_DAY_EXIT_TIMES: ClosedDayExitTimes = { 1: '13:00', 2
 // El parque cierra los lunes y martes salvo en temporada alta: esos días las áreas fijas salen
 // temprano y las áreas variables (Operaciones) descansan. Mismo criterio que
 // OperatingCalendar::isParkClosed() en el backend.
-export const isParkClosed = (dayISO: string, highSeasonRanges: HighSeasonRange[], exitTimes: ClosedDayExitTimes = DEFAULT_CLOSED_DAY_EXIT_TIMES): boolean =>
-    isoWeekday(toDate(dayISO)) in exitTimes && !isHighSeasonDate(dayISO, highSeasonRanges);
+export const isParkClosed = (dayISO: string, highSeasonRanges: HighSeasonRange[], exitTimes: ClosedDayExitTimes = DEFAULT_CLOSED_DAY_EXIT_TIMES, holidays?: Set<string>): boolean =>
+    isoWeekday(toDate(dayISO)) in exitTimes && !isHighSeasonDate(dayISO, highSeasonRanges) && !(holidays?.has(dayISO) ?? false);
 
 // Política SOLO para áreas de jornada fija, en un día de parque cerrado: se sale a la hora
 // configurada sin importar el turno asignado — las horas se cuentan solo hasta ese tope (no se

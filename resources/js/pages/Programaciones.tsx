@@ -3,14 +3,13 @@ import MainLayout from '@/Layouts/MainLayout';
 import { router, usePage } from '@inertiajs/react';
 import axios from 'axios';
 import { Briefcase, Check, ChevronLeft, ChevronRight, Edit3, FileSpreadsheet, Plus, Search, Trash2, Upload, X } from 'lucide-react';
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import AlreadyScheduledPanel, { type SavedAssignment } from './Programations/AlreadyScheduledPanel';
 import AreaScheduleGrid from './Programations/AreaScheduleGrid';
-import { AbsenceBadge, useAreaAbsences } from './Programations/useAreaAbsences';
+import { useAreaAbsences } from './Programations/useAreaAbsences';
 import DayAssignmentCalendar from './Programations/DayAssignmentCalendar';
 import {
     batchCoversDay,
-    contractTextColor,
     durationOptions,
     formatDay,
     formatHours,
@@ -18,7 +17,6 @@ import {
     getCalendarForDay,
     getProgramationForDay,
     getWorkPositionIdForDay,
-    initials,
     mondayOf,
     normalizeDuration,
     isoWeekday,
@@ -32,10 +30,13 @@ import {
     isParkClosed,
     DEFAULT_CLOSED_DAY_EXIT_TIMES,
 } from './Programations/programaciones.helpers';
-import ShiftPickerPopover from './Programations/ShiftPickerPopover';
+
 import StaffingIssuesPanel, { type StaffingIssue } from './Programations/StaffingIssuesPanel';
 import WorkPositionsManager from './Programations/WorkPositionsManager';
-import { DayTypeBadge, DayTypeCorner, StaffingCount, useOperatingDays } from './Programations/useOperatingDays';
+import KanbanPositions from './Programations/KanbanPositionsa';
+import PositionScheduleView from './Programations/PositionScheduleView';
+import { DayTypeCorner, useOperatingDays } from './Programations/useOperatingDays';
+import { useHolidays } from './Programations/useHolidays';
 import type {
     AnchorRect,
     Calendar,
@@ -118,6 +119,9 @@ export default function Programaciones() {
     // Solo llega para aux_admin_th: le permite consultar (solo lectura) lo que subió
     // el coordinador de CUALQUIER área, sin depender de tener un área propia asignada.
     const [otherAreaId, setOtherAreaId] = useState('');
+    const [showAllAreas, setShowAllAreas] = useState(false);
+    const [allAreasYear, setAllAreasYear] = useState(new Date().getFullYear());
+    const [allAreasMonth, setAllAreasMonth] = useState(new Date().getMonth() + 1);
 
     // La clave incluye el id del usuario (no solo el área): si más adelante
     // se asigna a otro coordinador a la misma área, no debe heredar el
@@ -166,15 +170,19 @@ export default function Programaciones() {
     const [editingPosition, setEditingPosition] = useState<number | null>(null);
     const [deletingPosition, setDeletingPosition] = useState<number | null>(null);
     const [managingPositions, setManagingPositions] = useState(false);
-    const [filter, setFilter] = useState('all');
     const [contractFilter, setContractFilter] = useState<'all' | 'fijo' | 'temporal'>('all');
-    // Puesto elegido por empleado en el modo sin puestos (tabla fija).
-    const [employeePositionId, setEmployeePositionId] = useState<Record<string, number | null>>({});
-    // Empleados añadidos a un puesto manualmente pero sin turno asignado aún (uid -> Set<positionId>).
-    const [addedToPosition, setAddedToPosition] = useState<Record<string, Set<number>>>({});
+    const [addedEmployeeUids, setAddedEmployeeUids] = useState<Set<string>>(new Set());
+    const [assignTab, setAssignTab] = useState<'programar' | 'personal'>('programar');
+    // Puesto elegido por empleado POR DÍA en el kanban: { uid: { iso: positionId } }
+    const [dayPositionId, setDayPositionId] = useState<Record<string, Record<string, number | null>>>({});
+
     const [openDayPicker, setOpenDayPicker] = useState<{ uid: string; dayISO: string; rect: AnchorRect; positionId: number | null } | null>(null);
     const [search, setSearch] = useState('');
     const [editing, setEditing] = useState<number | null>(null);
+    const [editStart, setEditStart] = useState('');
+    const [editEnd,   setEditEnd]   = useState('');
+    const [newStart,  setNewStart]  = useState('');
+    const [newEnd,    setNewEnd]    = useState('');
     const [creatingCalendar, setCreatingCalendar] = useState(false);
     const [deletingCalendar, setDeletingCalendar] = useState<number | null>(null);
     const [discardingDraft, setDiscardingDraft] = useState(false);
@@ -249,10 +257,10 @@ export default function Programaciones() {
     // fijo). Si alguna vez se crea un tercero, colapsaría con "Cierre" — mejor pasar a letras
     // (A, B, C...) igual que modo variable en vez de mostrar dos turnos distintos como "Cierre".
     const shiftLabel = (calendar: Calendar) => {
-        const index = sortedCalendars.findIndex((c) => c.id === calendar.id);
-        if (index === -1) return calendar.shift_type === 'D' ? 'Turno Diurno' : 'Turno Nocturno';
-        if (schedulingMode === 'fijo' && sortedCalendars.length <= 2) return index === 0 ? 'Apertura' : 'Cierre';
-        return `Calendario ${String.fromCharCode(65 + index)}`;
+        const start = calendar.hora_entrada?.slice(0, 5);
+        const end   = calendar.hora_salida?.slice(0, 5);
+        if (start && end) return `Turno ${start} - ${end}`;
+        return calendar.shift_type === 'D' ? 'Turno Diurno' : 'Turno Nocturno';
     };
     const shiftBadgeLetter = (calendar: Calendar) => {
         const index = sortedCalendars.findIndex((c) => c.id === calendar.id);
@@ -286,10 +294,38 @@ export default function Programaciones() {
         [duration, startDate],
     );
 
-    // La tabla de asignación (modo fijo) navega, de a 7 días, el mismo período elegido en el Paso 1
-    // (Desde + Duración) — con "1 semana" es la única página; con "15 días"/"1 mes"/"2 meses"
-    // se recorre en bloques de 7 con las flechas < >.
-    const visibleDates = useMemo(() => rangeDates.slice(weekIndex * 7, weekIndex * 7 + 7), [rangeDates, weekIndex]);
+    // Festivos del rango completo (+ 1 día extra para el lunes festivo que puede extender la semana).
+    const rangeStart = rangeDates.length ? toIsoDate(rangeDates[0]) : null;
+    // +2 para cubrir el lunes festivo que puede seguir al último domingo del rango
+    const rangeEndPlus1 = rangeDates.length
+        ? (() => { const d = toDate(toIsoDate(rangeDates[rangeDates.length - 1])); d.setDate(d.getDate() + 2); return toIsoDate(d); })()
+        : null;
+    const holidays = useHolidays(rangeStart, rangeEndPlus1);
+
+    // La tabla de asignación navega de a 7 días. Regla de negocio: si el LUNES siguiente al
+    // domingo de cierre de la semana visible es festivo, la semana se extiende hasta ese lunes
+    // (8 días: lun–lun). Mismo criterio si el lunes de INICIO del slice es festivo.
+    const visibleDates = useMemo(() => {
+        const slice = rangeDates.slice(weekIndex * 7, weekIndex * 7 + 7);
+        if (slice.length > 0) {
+            // Caso 1: el lunes de inicio es festivo (semana anterior terminó en ese lunes)
+            const mondayISO = toIsoDate(slice[0]);
+            if (isoWeekday(slice[0]) === 1 && holidays.has(mondayISO)) {
+                const nextMonday = new Date(slice[slice.length - 1]);
+                nextMonday.setDate(nextMonday.getDate() + 1);
+                slice.push(nextMonday);
+            } else {
+                // Caso 2: el lunes siguiente al último día del slice es festivo → extender
+                const dayAfterLast = new Date(slice[slice.length - 1]);
+                dayAfterLast.setDate(dayAfterLast.getDate() + 1);
+                const dayAfterLastISO = toIsoDate(dayAfterLast);
+                if (isoWeekday(dayAfterLast) === 1 && holidays.has(dayAfterLastISO)) {
+                    slice.push(dayAfterLast);
+                }
+            }
+        }
+        return slice;
+    }, [rangeDates, weekIndex, holidays]);
     const totalWeeks = Math.max(Math.ceil(duration / 7), 1);
     // Si cambia el período (Desde o Duración), vuelve a la primera página en vez de quedarse
     // en una página que puede ya no existir para el nuevo rango.
@@ -344,8 +380,7 @@ export default function Programaciones() {
 
     useEffect(() => {
         if (!areaId) return;
-        setAddedToPosition({});
-        setEmployeePositionId({});
+
         setCalendars([]);
         setEmployeesList([]);
         setWorkPositionsList([]);
@@ -354,6 +389,13 @@ export default function Programaciones() {
             .then((res) => {
                 const catalog: Calendar[] = res.data.filter((c: Calendar) => !c.is_custom);
                 setCalendars(catalog);
+                // Limpiar del borrador batches con turnos que no pertenecen al área actual.
+                // Ocurre cuando el coordinador cambia de área y el borrador guardado en
+                // localStorage tiene calendarIds de otra área.
+                if (catalog.length > 0) {
+                    const validIds = new Set(catalog.map((c) => c.id));
+                    setBatches((prev) => prev.filter((b) => validIds.has(b.calendarId)));
+                }
             })
             .catch(() => notify('No se pudieron cargar los turnos del área.'));
         axios
@@ -406,28 +448,6 @@ export default function Programaciones() {
         fetchSchedule();
     }, [fetchSchedule]);
 
-    const todayISO = toIsoDate(new Date());
-    const currentCalendarFor = useCallback(
-        (uid: string): Calendar | null => {
-            const programation = getProgramationForDay(scheduleByEmployee[uid], todayISO);
-            return programation ? getCalendarForDay(programation, todayISO) : null;
-        },
-        [scheduleByEmployee, todayISO],
-    );
-
-    // A qué puesto/turno queda un empleado un día concreto, con el borrador mandando sobre lo ya
-    // guardado — se usa para contar cuántas personas van programadas cada día (calendario operativo).
-    const resolvePreviewAssignment = useCallback(
-        (dayISO: string, uid: string): { workPositionId: number | null; calendarId: number | null; isDraft: boolean } => {
-            const batch = batches.find((b) => b.employeeUids.includes(uid) && batchCoversDay(b, dayISO));
-            if (batch) return { workPositionId: batch.workPositionId, calendarId: batch.calendarId, isDraft: true };
-            const programation = getProgramationForDay(scheduleByEmployee[uid], dayISO);
-            if (programation) return { workPositionId: programation.work_position_id, calendarId: getCalendarForDay(programation, dayISO).id, isDraft: false };
-            return { workPositionId: null, calendarId: null, isDraft: false };
-        },
-        [batches, scheduleByEmployee],
-    );
-
     // Turnos ya guardados (sin contar el borrador) en cada día del período elegido: alimenta el
     // aviso de "estas fechas ya tienen programación".
     const savedByDay = useMemo(() => {
@@ -453,25 +473,7 @@ export default function Programaciones() {
         return result;
     }, [rangeDates, employeesList, scheduleByEmployee, workPositionsList]);
 
-    const previewAssignmentsForDay = useCallback(
-        (dayISO: string) =>
-            employeesList
-                .map((employee) => ({ employee, ...resolvePreviewAssignment(dayISO, employee.uid) }))
-                .filter((row): row is { employee: Employee; workPositionId: number | null; calendarId: number; isDraft: boolean } => row.calendarId !== null),
-        [employeesList, resolvePreviewAssignment],
-    );
 
-    // Turno pendiente (sin subir) para un empleado en una fecha ISO concreta — modo variable.
-    // Solo mira los batches del puesto activo: cambiar de puesto no debe mostrar pintados de otro.
-    const draftedCalendarForDate = useCallback(
-        (uid: string, dayISO: string): Calendar | null => {
-            const batch = batches.find(
-                (b) => b.employeeUids.includes(uid) && b.workPositionId === selectedWorkPositionId && batchCoversDay(b, dayISO),
-            );
-            return batch ? (calendars.find((c) => c.id === batch.calendarId) ?? null) : null;
-        },
-        [batches, calendars, selectedWorkPositionId],
-    );
 
     // Saca una fecha concreta del rango de un batch, partiéndolo en lo que quede antes y
     // después (puede devolver 0, 1 o 2 pedazos según dónde caiga la fecha dentro del rango).
@@ -513,35 +515,8 @@ export default function Programaciones() {
         });
     };
 
-    // Atajo modo fijo: pone (o quita) el mismo turno en TODAS las fechas reales visibles para
-    // un empleado de una sola vez. Acepta positionId opcional para usarse desde la tabla de puestos.
-    const setEmployeeAllSelectedWeekdays = (uid: string, calendarId: number | null, positionId?: number | null) => {
-        rangeDates
-            .filter((date) => selectedWeekdays.includes(isoWeekday(date)))
-            .forEach((date) => setEmployeeDate(uid, toIsoDate(date), calendarId, positionId));
-    };
-
-    // Un empleado "tiene" un turno si ya está guardado de verdad (hoy) O si lo tiene pendiente
-    // en el borrador (en cualquier día) — así los filtros por calendario también encuentran lo
-    // que acabas de armar y todavía no has subido.
-    const hasDraft = useCallback((uid: string, calendarId?: number) => batches.some((b) => b.employeeUids.includes(uid) && (calendarId === undefined || b.calendarId === calendarId)), [batches]);
-
     // Modo fijo: se asigna directo sobre todos los empleados del área (no hay atracción/puesto).
     const assignableEmployees = employeesList;
-
-    const employees = useMemo(
-        () =>
-            assignableEmployees.filter((e) => {
-                const current = currentCalendarFor(e.uid);
-                const matchesFilter = filter === 'all' || (filter === 'none' && !current && !hasDraft(e.uid));
-                const matchesContract =
-                    contractFilter === 'all' ||
-                    (contractFilter === 'fijo' && e.contrato?.name.toLowerCase() === 'fijo') ||
-                    (contractFilter === 'temporal' && e.contrato?.name.toLowerCase() !== 'fijo');
-                return matchesFilter && matchesContract && e.name.toLowerCase().includes(search.toLowerCase());
-            }),
-        [assignableEmployees, filter, contractFilter, search, currentCalendarFor, hasDraft],
-    );
 
     // Envía todo el borrador al servidor, un batch a la vez. Los que fallan se quedan en el
     // borrador (no se pierden), pero ya NO frenan a los siguientes: un batch roto (ej. quedó
@@ -614,34 +589,28 @@ export default function Programaciones() {
                 return;
             }
             const batch = validBatches[index];
-            router.post(
-                route('programationsStore'),
-                {
-                    area_id: areaId,
-                    calendar_id: batch.calendarId,
-                    work_position_id: batch.workPositionId ?? null,
-                    start_date: batch.startDate,
-                    end_date: batch.endDate,
-                    employees: batch.employeeUids,
-                    work_days: batch.workDays ?? null,
-                },
-                {
-                    preserveState: true,
-                    preserveScroll: true,
-                    onSuccess: (page) => {
-                        setBatches((current) => current.filter((b) => b.id !== batch.id));
-                        setSavingProgress({ done: index + 1, total: validBatches.length });
-                        const warning = (page.props as any)?.flash?.warning;
-                        if (warning) notify(warning);
-                        sendNext(index + 1);
-                    },
-                    onError: () => {
-                        failedCount++;
-                        setSavingProgress({ done: index + 1, total: validBatches.length });
-                        sendNext(index + 1);
-                    },
-                },
-            );
+            axios.post(route('programationsStore'), {
+                area_id: areaId,
+                calendar_id: batch.calendarId,
+                work_position_id: batch.workPositionId ?? null,
+                start_date: batch.startDate,
+                end_date: batch.endDate,
+                employees: batch.employeeUids,
+                work_days: batch.workDays ?? null,
+            }).then((res) => {
+                setBatches((current) => current.filter((b) => b.id !== batch.id));
+                setSavingProgress({ done: index + 1, total: validBatches.length });
+                const msg = res.data?.warning ?? res.data?.success;
+                if (msg) notify(msg);
+                sendNext(index + 1);
+            }).catch((err: unknown) => {
+                failedCount++;
+                const axiosErr = err as { response?: { status?: number; data?: { message?: string } } };
+                const msg = axiosErr.response?.data?.message || (axiosErr.response?.status === 403 ? 'No tienes permiso para programar en esta área.' : 'Error al guardar el bloque.');
+                notify(msg);
+                setSavingProgress({ done: index + 1, total: validBatches.length });
+                sendNext(index + 1);
+            });
         };
         sendNext(0);
     };
@@ -655,13 +624,12 @@ export default function Programaciones() {
     const save = async (event: React.FormEvent<HTMLFormElement>) => {
         event.preventDefault();
         if (!editing) return;
-        const form = new FormData(event.currentTarget);
         const current = calendars.find((c) => c.id === editing);
         if (!current) return;
         try {
             const res = await axios.put(route('calendars.update', editing), {
-                hora_entrada: String(form.get('start')),
-                hora_salida: String(form.get('end')),
+                hora_entrada: editStart,
+                hora_salida: editEnd,
                 shift_type: current.shift_type,
             });
             setCalendars((cs) => cs.map((c) => (c.id === editing ? res.data : c)));
@@ -672,16 +640,16 @@ export default function Programaciones() {
         setEditing(null);
     };
 
+    const [newShiftType, setNewShiftType] = useState('D');
     const createCalendar = async (event: React.FormEvent<HTMLFormElement>) => {
         event.preventDefault();
         if (!areaId) return;
-        const form = new FormData(event.currentTarget);
         try {
             const res = await axios.post(route('calendars.store'), {
                 area_id: areaId,
-                hora_entrada: String(form.get('start')),
-                hora_salida: String(form.get('end')),
-                shift_type: String(form.get('shift_type')),
+                hora_entrada: newStart,
+                hora_salida: newEnd,
+                shift_type: newShiftType,
             });
             setCalendars((cs) => [...cs, res.data]);
             notify('Turno creado correctamente');
@@ -706,16 +674,6 @@ export default function Programaciones() {
     const uploadTemplate = async (file : File) => {
         console.log('uploadTemplate llamado, areaId =', areaId, 'file =', file.name);
         if (!areaId) return;
-        if (!templateShiftsChosen) {
-            setTemplateResult({
-                type: 'error',
-                message: templateUsesPositions
-                    ? 'Elige el horario de la plantilla antes de subir el archivo.'
-                    : 'Elige el horario de al menos un turno (Apertura, Normal o Cierre) antes de subir el archivo.',
-            });
-            setTemplateFile(null);
-            return;
-        }
 
         setUploadingTemplate(true);
         setTemplateResult(null);
@@ -727,12 +685,6 @@ export default function Programaciones() {
         formData.append('month', String(new Date().getMonth() + 1));
         if (templateUsesPositions && templateCalendarId) {
             formData.append('calendar_id', String(templateCalendarId));
-        }
-        if (!templateUsesPositions) {
-            TEMPLATE_SHIFTS.forEach(({ key }) => {
-                const calendarId = templateShiftCalendars[key];
-                if (calendarId !== null) formData.append(`shift_calendars[${key}]`, String(calendarId));
-            });
         }
 
         try {
@@ -901,21 +853,70 @@ export default function Programaciones() {
                     <h2 className="text-lg font-semibold text-gray-900">Programación subida por los coordinadores</h2>
                 </div>
                 <div className="flex flex-wrap items-center gap-3">
-                    <label className="text-xs font-semibold text-gray-500">
-                        Área
-                        <select
-                            value={otherAreaId}
-                            onChange={(event) => setOtherAreaId(event.target.value)}
-                            className="ml-2 rounded-md border border-gray-300 px-3 py-1.5 text-sm font-medium text-gray-800 focus:border-[#a81c24] focus:ring-2 focus:ring-[#a81c24]/30 focus:outline-none"
-                        >
-                            <option value="">Selecciona un área</option>
-                            {allAreas.map((area: { id: number; nombre: string }) => (
-                                <option key={area.id} value={area.id}>
-                                    {area.nombre}
-                                </option>
-                            ))}
-                        </select>
-                    </label>
+                    {!showAllAreas && (
+                        <label className="text-xs font-semibold text-gray-500">
+                            Área
+                            <select
+                                value={otherAreaId}
+                                onChange={(event) => setOtherAreaId(event.target.value)}
+                                className="ml-2 rounded-md border border-gray-300 px-3 py-1.5 text-sm font-medium text-gray-800 focus:border-[#a81c24] focus:ring-2 focus:ring-[#a81c24]/30 focus:outline-none"
+                            >
+                                <option value="">Selecciona un área</option>
+                                {allAreas.map((area: { id: number; nombre: string }) => (
+                                    <option key={area.id} value={area.id}>
+                                        {area.nombre}
+                                    </option>
+                                ))}
+                            </select>
+                        </label>
+                    )}
+                    <button
+                        onClick={() => { setShowAllAreas((v) => !v); setOtherAreaId(''); }}
+                        className={`rounded-md border px-3 py-1.5 text-xs font-semibold transition-colors ${
+                            showAllAreas
+                                ? 'border-[#a81c24] bg-[#a81c24] text-white'
+                                : 'border-gray-300 text-gray-600 hover:border-[#a81c24] hover:text-[#a81c24]'
+                        }`}
+                    >
+                        {showAllAreas ? 'Ver por área' : 'Ver todas las áreas'}
+                    </button>
+                    {showAllAreas && (
+                        <>
+                            <label className="text-xs font-semibold text-gray-500">
+                                Mes
+                                <select
+                                    value={allAreasMonth}
+                                    onChange={(e) => setAllAreasMonth(Number(e.target.value))}
+                                    className="ml-2 rounded-md border border-gray-300 bg-white px-3 py-1.5 text-sm text-gray-800"
+                                >
+                                    {['Enero','Febrero','Marzo','Abril','Mayo','Junio','Julio','Agosto','Septiembre','Octubre','Noviembre','Diciembre'].map((m, i) => (
+                                        <option key={i} value={i + 1}>{m}</option>
+                                    ))}
+                                </select>
+                            </label>
+                            <label className="text-xs font-semibold text-gray-500">
+                                Año
+                                <select
+                                    value={allAreasYear}
+                                    onChange={(e) => setAllAreasYear(Number(e.target.value))}
+                                    className="ml-2 rounded-md border border-gray-300 bg-white px-3 py-1.5 text-sm text-gray-800"
+                                >
+                                    {[allAreasYear - 1, allAreasYear, allAreasYear + 1].map((y) => (
+                                        <option key={y} value={y}>{y}</option>
+                                    ))}
+                                </select>
+                            </label>
+                            <a
+                                href={route('programations.exportAllAreas', {
+                                    year: allAreasYear,
+                                    month: allAreasMonth,
+                                })}
+                                className="flex items-center gap-1.5 rounded-md border border-[#95c020] px-3 py-1.5 text-xs font-semibold text-[#95c020] hover:bg-[#95c020] hover:text-white"
+                            >
+                                <FileSpreadsheet size={14} /> Exportar todas las áreas
+                            </a>
+                        </>
+                    )}
                     <select
                         value={exportAllWeekStart}
                         onChange={(event) => setExportAllWeekStart(event.target.value)}
@@ -942,10 +943,21 @@ export default function Programaciones() {
                     </a>
                 </div>
             </div>
-            {otherAreaId ? (
+            {showAllAreas ? (
+                <div className="space-y-10">
+                    {allAreas.map((area: { id: number; nombre: string }) => (
+                        <div key={area.id}>
+                            <h3 className="mb-3 text-sm font-bold text-gray-700 border-b border-gray-100 pb-2">
+                                {area.nombre}
+                            </h3>
+                            <AreaScheduleGrid areaId={area.id} externalYear={allAreasYear} externalMonth={allAreasMonth} />
+                        </div>
+                    ))}
+                </div>
+            ) : otherAreaId ? (
                 <AreaScheduleGrid areaId={Number(otherAreaId)} />
             ) : (
-                <p className="px-1 text-sm text-gray-500">Elige un área para ver la programación que subió su coordinador.</p>
+                <p className="px-1 text-sm text-gray-500">Elige un área o pulsa "Ver todas las áreas".</p>
             )}
         </section>
     ) : null;
@@ -978,521 +990,146 @@ export default function Programaciones() {
         );
     }
 
-    // Cuerpo de "Asigna el horario" del modo fijo (sin atracción/puesto de por medio). El modo
-    // variable usa <DayAssignmentCalendar /> en su lugar (Paso 02 en ese modo, ver más abajo).
    const renderAssignmentBody = () => {
-    // Cabecera de días compartida entre ambos modos de tabla
-    const dayHeaders = (
-        <>
-            {totalWeeks > 1 && (
-                <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-md bg-gray-50 px-3 py-2.5">
-                    <p className="m-0 text-xs text-gray-500">
-                        Semana{' '}
-                        <strong className="text-gray-800">
-                            {weekIndex + 1} de {totalWeeks}
-                        </strong>{' '}
-                        ({formatRangeLabel(visibleDates)}).
-                    </p>
-                    <div className="flex items-center gap-1">
-                        <button
-                            onClick={() => setWeekIndex((p) => Math.max(p - 1, 0))}
-                            disabled={weekIndex === 0}
-                            className="flex h-7 w-7 items-center justify-center rounded border border-gray-300 text-gray-600 hover:bg-gray-100 disabled:cursor-not-allowed disabled:opacity-40"
-                        >
-                            <ChevronLeft size={14} />
-                        </button>
-                        <button
-                            onClick={() => setWeekIndex((p) => Math.min(p + 1, totalWeeks - 1))}
-                            disabled={weekIndex >= totalWeeks - 1}
-                            className="flex h-7 w-7 items-center justify-center rounded border border-gray-300 text-gray-600 hover:bg-gray-100 disabled:cursor-not-allowed disabled:opacity-40"
-                        >
-                            <ChevronRight size={14} />
-                        </button>
-                    </div>
-                </div>
-            )}
-        </>
-    );
 
-    const thDays = visibleDates
-        .filter((date) => selectedWeekdays.includes(isoWeekday(date)))
-        .map((date) => (
-            <th
-                key={toIsoDate(date)}
-                className="border-b border-gray-100 bg-gray-50 px-1.5 py-3 text-center text-[10px] font-bold text-gray-500 uppercase"
-            >
-                {date.toLocaleDateString('es-CO', { weekday: 'short' }).replace('.', '')}
-                <small className="mt-1 block font-mono text-[9px] font-normal normal-case text-gray-400">
-                    {formatDay(date)}
-                </small>
-                {operatingDays[toIsoDate(date)] && (
-                    <span className="mt-1 flex items-center justify-center gap-1 normal-case">
-                        <DayTypeBadge type={operatingDays[toIsoDate(date)]} />
-                        <StaffingCount
-                            type={operatingDays[toIsoDate(date)]}
-                            scheduled={previewAssignmentsForDay(toIsoDate(date)).length}
-                            size="xs"
-                        />
-                    </span>
-                )}
-            </th>
-        ));
-
-    // Celdas de días para una fila de empleado
-    const renderDayCells = (e: Employee, positionId: number | null) => visibleDates
-        .filter((date) => selectedWeekdays.includes(isoWeekday(date)))
-        .map((date) => {
-            const dayISO = toIsoDate(date);
-            const dayCalendar = batches.find(
-                (b) => b.employeeUids.includes(e.uid) && b.workPositionId === positionId && batchCoversDay(b, dayISO),
-            ) ? calendars.find((c) => c.id === batches.find(
-                (b) => b.employeeUids.includes(e.uid) && b.workPositionId === positionId && batchCoversDay(b, dayISO),
-            )!.calendarId) ?? null : null;
-            const dayColor = dayCalendar ? shiftColor(dayCalendar.shift_type) : null;
-            const isOpen = openDayPicker?.uid === e.uid && openDayPicker?.dayISO === dayISO;
-            const absence = absenceFor(e.uid, dayISO);
-            if (absence && !dayCalendar) {
-                return (
-                    <td key={dayISO} className="border-b border-gray-100 px-1.5 py-2 text-center">
-                        <AbsenceBadge type={absence} short />
-                    </td>
-                );
-            }
-            return (
-                <td key={dayISO} className="relative border-b border-gray-100 px-1.5 py-2 text-center">
-                    <button
-                        onClick={(ev) => {
-                            if (isOpen) { setOpenDayPicker(null); return; }
-                            const r = ev.currentTarget.getBoundingClientRect();
-                            setOpenDayPicker({ uid: e.uid, dayISO, rect: { top: r.top, left: r.left, width: r.width, bottom: r.bottom }, positionId });
-                        }}
-                        title={dayCalendar ? `${formatDay(date)}: ${shiftLabel(dayCalendar)} (clic para cambiar)` : `${formatDay(date)}: Sin asignar`}
-                        className={`mx-auto flex h-8 w-8 items-center justify-center rounded text-[11px] font-bold ${
-                            dayCalendar && dayColor
-                                ? `${dayColor.badge} text-white`
-                                : 'border border-dashed border-gray-300 text-gray-400 hover:bg-gray-50'
-                        }`}
-                    >
-                        {dayCalendar ? shiftBadgeLetter(dayCalendar) : '·'}
-                    </button>
-                    {isOpen && openDayPicker && (
-                        <ShiftPickerPopover
-                            rect={openDayPicker.rect}
-                            calendars={calendars}
-                            shiftLabel={shiftLabel}
-                            shiftBadgeLetter={shiftBadgeLetter}
-                            workPositionsList={workPositionsList}
-                            currentPositionId={openDayPicker.positionId}
-                            onPickPosition={(posId) => {
-                                // Actualiza el puesto del empleado en el estado local y reabre
-                                // con el nuevo positionId para que el siguiente clic lo use.
-                                if (openDayPicker.positionId !== posId) {
-                                    setEmployeePositionId((prev) => ({ ...prev, [e.uid]: posId }));
-                                    setOpenDayPicker((prev) => prev ? { ...prev, positionId: posId } : null);
-                                }
-                            }}
-                            onPick={(calId) => { setEmployeeDate(e.uid, dayISO, calId, openDayPicker.positionId); setOpenDayPicker(null); }}
-                            onClear={() => { setEmployeeDate(e.uid, dayISO, null, openDayPicker.positionId); setOpenDayPicker(null); }}
-                            onClose={() => setOpenDayPicker(null)}
-                        />
-                    )}
-                </td>
-            );
-        });
-
-    if (employeesList.length === 0) {
-        return <p className="rounded-xl border border-dashed border-gray-300 bg-gray-50 p-6 text-center text-sm text-gray-500">No hay empleados activos en esta área.</p>;
-    }
     if (selectedWeekdays.length === 0) {
         return <p className="rounded-xl border border-dashed border-gray-300 bg-gray-50 p-6 text-center text-sm text-gray-500">Elige los días en el Paso 1</p>;
     }
 
-    // ── MODO CON PUESTOS: tabla agrupada por atracción → puesto ──────────────
-    if (workPositionsList.length > 0) {
-        const activeAttractions = [...new Set(workPositionsList.filter((wp) => wp.active).map((wp) => wp.attraction))].sort((a, b) => a.localeCompare(b));
-        return (
-            <>
-                <div className="mb-5 flex flex-wrap items-center justify-end gap-3">
-                    <div className="flex rounded-md border border-gray-300 overflow-hidden text-xs">
-                        {(['all', 'fijo', 'temporal'] as const).map((val) => (
-                            <button
-                                key={val}
-                                onClick={() => setContractFilter(val)}
-                                className={`px-3 py-2 font-medium transition-colors ${contractFilter === val ? 'bg-[#a81c24] text-white' : 'bg-white text-gray-600 hover:bg-gray-50'}`}
-                            >
-                                {val === 'all' ? 'Todos' : val.charAt(0).toUpperCase() + val.slice(1)}
-                            </button>
-                        ))}
-                    </div>
-                    <label className="flex items-center gap-2 rounded-md border border-gray-300 px-3 py-2 text-gray-500 focus-within:border-[#a81c24]">
-                        <Search size={15} />
-                        <input
-                            placeholder="Buscar empleado..."
-                            value={search}
-                            onChange={(e) => setSearch(e.target.value)}
-                            className="w-full max-w-[192px] border-0 bg-transparent text-xs text-gray-700 outline-none"
-                        />
-                    </label>
-                </div>
-                {dayHeaders}
-                <div className="space-y-6">
-                    {activeAttractions.map((attraction) => {
-                        const positions = workPositionsList.filter((wp) => wp.attraction === attraction && wp.active);
-                        return (
-                            <div key={attraction}>
-                                <p className="mb-2 text-[11px] font-bold tracking-widest text-gray-400 uppercase">{attraction}</p>
-                                <div className="overflow-auto rounded-xl border border-gray-200 bg-white" onScroll={() => setOpenDayPicker(null)}>
-                                    <table className="w-full min-w-[950px] border-collapse">
-                                        <thead>
-                                            <tr>
-                                                <th className="border-b border-gray-100 bg-gray-50 px-3 py-3 text-left text-[10px] font-bold text-gray-500 uppercase w-[160px]">
-                                                    Puesto
-                                                </th>
-                                                <th className="border-b border-gray-100 bg-gray-50 px-3 py-3 text-left text-[10px] font-bold text-gray-500 uppercase">
-                                                    Empleado
-                                                </th>
-                                                <th className="border-b border-gray-100 bg-gray-50 px-3 py-3 text-left text-[10px] font-bold text-gray-500 uppercase">
-                                                    Contrato
-                                                </th>
-                                                <th className="border-b border-gray-100 bg-gray-50 px-2 py-3 text-center text-[10px] font-bold text-gray-500 uppercase whitespace-nowrap">
-                                                    Todos los días
-                                                </th>
-                                                {thDays}
-                                            </tr>
-                                        </thead>
-                                        <tbody>
-                                            {positions.map((wp) => {
-                                                // Empleados con borrador primero, luego los añadidos sin turno — ambos filtrados por búsqueda
-                                                const isFijo = (e: Employee) => e.contrato?.name.toLowerCase() === 'fijo';
-                                                const matchesContract = (e: Employee) =>
-                                                    contractFilter === 'all' ||
-                                                    (contractFilter === 'fijo' && isFijo(e)) ||
-                                                    (contractFilter === 'temporal' && !isFijo(e));
-                                                const matchesSearch = (e: Employee) =>
-                                                    !search || e.name.toLowerCase().includes(search.toLowerCase());
+    const fijoCount = assignableEmployees.filter((e) => (e.contrato?.name ?? '').toLowerCase().includes('fijo')).length;
+    const temporalCount = assignableEmployees.length - fijoCount;
 
-                                                const withBatch = assignableEmployees.filter((e) =>
-                                                    batches.some((b) => b.workPositionId === wp.id && b.employeeUids.includes(e.uid)) &&
-                                                    matchesContract(e) && matchesSearch(e),
-                                                );
-                                                const withBatchUids = new Set(withBatch.map((e) => e.uid));
-                                                const addedOnly = assignableEmployees.filter((e) =>
-                                                    addedToPosition[e.uid]?.has(wp.id) &&
-                                                    !withBatchUids.has(e.uid) &&
-                                                    matchesContract(e) && matchesSearch(e),
-                                                );
-                                                // Fijos primero, temporales después
-                                                const sortFijosFirst = (arr: Employee[]) => [
-                                                    ...arr.filter(isFijo),
-                                                    ...arr.filter((e) => !isFijo(e)),
-                                                ];
-                                                const assignedEmps = sortFijosFirst([...withBatch, ...addedOnly]);
-                                                // Selector de disponibles: fijos primero, luego otros — sin importar filtro activo
-                                                const assignedUids = new Set(assignedEmps.map((e) => e.uid));
-                                                const baseAvailable = assignableEmployees.filter((e) => !assignedUids.has(e.uid));
-                                                const matchingFijos = baseAvailable.filter((e) => isFijo(e) && e.cargo?.name.toLowerCase() === wp.name.toLowerCase());
-                                                const matchingTemporales = baseAvailable.filter((e) => !isFijo(e) && e.cargo?.name.toLowerCase() === wp.name.toLowerCase());
-                                                const otherFijos = baseAvailable.filter((e) => isFijo(e) && e.cargo?.name.toLowerCase() !== wp.name.toLowerCase());
-                                                const otherTemporales = baseAvailable.filter((e) => !isFijo(e) && e.cargo?.name.toLowerCase() !== wp.name.toLowerCase());
-                                                // Filas: una por empleado asignado + siempre una vacía al final para agregar más
-                                                const rows: (Employee | null)[] = [...assignedEmps, null];
-                                                const empRows = rows.map((e, rowIdx) => (
-                                                    <tr key={e ? e.uid : `empty-${wp.id}`} className="group hover:bg-gray-50/60">
-                                                        {/* Nombre del puesto solo en primera fila */}
-                                                        {rowIdx === 0 && (() => {
-                                                            // Mínimos distintos por tipo de día visible
-                                                            const minsByDayType = new Map<number, { typeName: string; color: string; min: number }>();
-                                                            visibleDates
-                                                                .filter((d) => selectedWeekdays.includes(isoWeekday(d)))
-                                                                .forEach((d) => {
-                                                                    const op = operatingDays[toIsoDate(d)];
-                                                                    if (!op) return;
-                                                                    const m = op.min_staff_by_position?.[wp.id];
-                                                                    if (m == null) return;
-                                                                    if (!minsByDayType.has(op.id))
-                                                                        minsByDayType.set(op.id, { typeName: op.name.replace(/^calendario\s+/i, ''), color: op.color, min: m });
-                                                                });
-                                                            return (
-                                                                <td
-                                                                    rowSpan={rows.length}
-                                                                    className="border-b border-gray-100 px-3 py-2 align-middle text-sm"
-                                                                >
-                                                                    <span className="font-medium text-gray-800">{wp.name}</span>
-                                                                    {minsByDayType.size > 0 && (
-                                                                        <span className="ml-2 text-[10px] text-gray-400">
-                                                                            {[...minsByDayType.values()].map(({ typeName, min }, i) => (
-                                                                                <span key={typeName}>
-                                                                                    {i > 0 && <span className="mx-1 text-gray-300">·</span>}
-                                                                                    {typeName}:{min}
-                                                                                </span>
-                                                                            ))}
-                                                                        </span>
-                                                                    )}
-                                                                </td>
-                                                            );
-                                                        })()}
-                                                        {/* Empleado */}
-                                                        <td className="border-b border-gray-100 px-3 py-2">
-                                                            {e ? (
-                                                                <div className="flex items-center gap-2">
-                                                                    <span className="flex h-7 w-7 flex-none items-center justify-center rounded-full bg-gray-100 text-[11px] font-semibold text-gray-500">
-                                                                        {initials(e.name)}
-                                                                    </span>
-                                                                    <span className="text-sm font-medium text-gray-900">{e.name}</span>
-                                                                    {e.cargo?.name && <span className="text-xs text-gray-400">{e.cargo.name}</span>}
-                                                                </div>
-                                                            ) : (
-                                                                <select
-                                                                    defaultValue=""
-                                                                    onChange={(ev) => {
-                                                                        if (!ev.target.value) return;
-                                                                        const uid = ev.target.value;
-                                                                        setAddedToPosition((prev) => {
-                                                                            const s = new Set(prev[uid] ?? []);
-                                                                            s.add(wp.id);
-                                                                            return { ...prev, [uid]: s };
-                                                                        });
-                                                                        ev.target.value = '';
-                                                                    }}
-                                                                    className="rounded-md border border-dashed border-gray-300 bg-white px-2 py-1.5 text-xs text-gray-500 focus:border-[#a81c24] focus:outline-none"
-                                                                >
-                                                                    <option value="">+ Agregar empleado…</option>
-                                                                    {matchingFijos.length > 0 && (
-                                                                        <optgroup label={`${wp.name} — Fijos`}>
-                                                                            {matchingFijos.map((emp) => (
-                                                                                <option key={emp.uid} value={emp.uid}>{emp.name}</option>
-                                                                            ))}
-                                                                        </optgroup>
-                                                                    )}
-                                                                    {matchingTemporales.length > 0 && (
-                                                                        <optgroup label={`${wp.name} — Temporales`}>
-                                                                            {matchingTemporales.map((emp) => (
-                                                                                <option key={emp.uid} value={emp.uid}>{emp.name}</option>
-                                                                            ))}
-                                                                        </optgroup>
-                                                                    )}
-                                                                    {otherFijos.length > 0 && (
-                                                                        <optgroup label="Otros — Fijos">
-                                                                            {otherFijos.map((emp) => (
-                                                                                <option key={emp.uid} value={emp.uid}>{emp.name}</option>
-                                                                            ))}
-                                                                        </optgroup>
-                                                                    )}
-                                                                    {otherTemporales.length > 0 && (
-                                                                        <optgroup label="Otros — Temporales">
-                                                                            {otherTemporales.map((emp) => (
-                                                                                <option key={emp.uid} value={emp.uid}>{emp.name}</option>
-                                                                            ))}
-                                                                        </optgroup>
-                                                                    )}
-                                                                </select>
-                                                            )}
-                                                        </td>
-                                                        {/* Contrato */}
-                                                        <td className="border-b border-gray-100 px-3 py-2 text-sm">
-                                                            {e?.contrato?.name ? (
-                                                                <span className={contractTextColor(e.contrato.name)}>{e.contrato.name}</span>
-                                                            ) : (
-                                                                <span className="text-gray-300">—</span>
-                                                            )}
-                                                        </td>
-                                                        {/* Todos los días */}
-                                                        <td className="border-b border-gray-100 px-2 py-2 text-center">
-                                                            {e && (
-                                                                <span className="inline-flex items-center gap-1">
-                                                                    {calendars.map((cal) => (
-                                                                        <button
-                                                                            key={cal.id}
-                                                                            title={`Poner ${shiftLabel(cal)} todos los días a ${e.name}`}
-                                                                            onClick={() => setEmployeeAllSelectedWeekdays(e.uid, cal.id, wp.id)}
-                                                                            className={`flex h-6 w-6 items-center justify-center rounded text-[10px] font-bold text-white hover:opacity-80 ${shiftColor(cal.shift_type).badge}`}
-                                                                        >
-                                                                            {shiftBadgeLetter(cal)}
-                                                                        </button>
-                                                                    ))}
-                                                                    <button
-                                                                        title="Quitar del puesto"
-                                                                        onClick={() => {
-                                                                            setEmployeeAllSelectedWeekdays(e.uid, null, wp.id);
-                                                                            setAddedToPosition((prev) => {
-                                                                                const s = new Set(prev[e.uid] ?? []);
-                                                                                s.delete(wp.id);
-                                                                                return { ...prev, [e.uid]: s };
-                                                                            });
-                                                                        }}
-                                                                        className="flex h-6 w-6 items-center justify-center rounded border border-gray-300 text-gray-400 hover:bg-gray-50"
-                                                                    >
-                                                                        <X size={11} />
-                                                                    </button>
-                                                                </span>
-                                                            )}
-                                                        </td>
-                                                        {/* Celdas de días */}
-                                                        {e ? renderDayCells(e, wp.id) : visibleDates.filter((d) => selectedWeekdays.includes(isoWeekday(d))).map((d) => (
-                                                            <td key={toIsoDate(d)} className="border-b border-gray-100 px-1.5 py-2" />
-                                                        ))}
-                                                    </tr>
-                                                ));
-                                                // Fila de totales — solo si el puesto tiene mínimo configurado en algún día visible
-                                                const visibleISOs = visibleDates.filter((d) => selectedWeekdays.includes(isoWeekday(d))).map(toIsoDate);
-                                                const dayCounts = visibleISOs.map((dayISO) => ({
-                                                    dayISO,
-                                                    required: operatingDays[dayISO]?.min_staff_by_position?.[wp.id] ?? null,
-                                                    scheduled: assignableEmployees.filter((emp) =>
-                                                        batches.some((b) => b.workPositionId === wp.id && b.employeeUids.includes(emp.uid) && batchCoversDay(b, dayISO))
-                                                    ).length,
-                                                }));
-                                                const showTotals = dayCounts.some((c) => c.required !== null);
-                                                return (
-                                                    <React.Fragment key={wp.id}>
-                                                        {empRows}
-                                                        {showTotals && (
-                                                            <tr className="bg-gray-50/60">
-                                                                <td className="border-b border-gray-200 px-3 py-1 text-[10px] text-gray-400 italic" colSpan={3}>
-                                                                    Programados
-                                                                </td>
-                                                                <td className="border-b border-gray-200 px-2 py-1" />
-                                                                {dayCounts.map(({ dayISO, required, scheduled }) =>
-                                                                    required === null ? (
-                                                                        <td key={dayISO} className="border-b border-gray-200 px-1.5 py-1" />
-                                                                    ) : (
-                                                                        <td key={dayISO} className="border-b border-gray-200 px-1.5 py-1 text-center">
-                                                                            <span className={`inline-flex items-center rounded-full px-1.5 text-[9px] font-bold leading-[14px] ${scheduled >= required ? 'bg-[#eaf3d3] text-[#5e7a15]' : 'bg-[#fdf0f0] text-[#a81c24]'}`}>
-                                                                                {scheduled}/{required}
-                                                                            </span>
-                                                                        </td>
-                                                                    )
-                                                                )}
-                                                            </tr>
-                                                        )}
-                                                    </React.Fragment>
-                                                );
-                                            })}
-                                        </tbody>
-                                    </table>
-                                </div>
-                            </div>
-                        );
-                    })}
-                </div>
-            </>
-        );
-    }
-
-    // ── MODO SIN PUESTOS: tabla original por empleado ──────────────────────
     return (
-        <>
-            <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
-                <div className="flex flex-wrap gap-2">
-                    <button
-                        onClick={() => setFilter('all')}
-                        className={`rounded-full border px-3 py-1.5 text-xs font-medium ${
-                            filter === 'all' ? 'border-[#a81c24] bg-[#a81c24] text-white' : 'border-gray-300 bg-white text-gray-600 hover:bg-gray-50'
-                        }`}
-                    >
-                        Todos <b className="ml-1 font-mono">{assignableEmployees.length}</b>
-                    </button>
-                    <button
-                        onClick={() => setFilter('none')}
-                        className={`rounded-full border px-3 py-1.5 text-xs font-medium ${
-                            filter === 'none' ? 'border-[#a81c24] bg-[#a81c24] text-white' : 'border-gray-300 bg-white text-gray-600 hover:bg-gray-50'
-                        }`}
-                    >
-                        Sin asignar{' '}
-                        <b className="ml-1 font-mono">
-                            {assignableEmployees.filter((e) => !currentCalendarFor(e.uid) && !hasDraft(e.uid)).length}
-                        </b>
-                    </button>
-                </div>
-                <label className="flex items-center gap-2 rounded-md border border-gray-300 px-3 py-2 text-gray-500 focus-within:border-[#a81c24]">
+        <div>
+            {/* Header con pestañas */}
+            <div className="mb-4 flex items-center gap-0 rounded-xl border border-gray-200 bg-white overflow-hidden w-fit">
+                <button
+                    onClick={() => setAssignTab('programar')}
+                    className={`px-5 py-2.5 text-sm font-bold transition-colors ${assignTab === 'programar' ? 'bg-[#a81c24] text-white' : 'text-gray-500 hover:text-gray-700'}`}
+                >
+                    Programar
+                </button>
+                <button
+                    onClick={() => setAssignTab('personal')}
+                    className={`px-5 py-2.5 text-sm font-bold transition-colors ${assignTab === 'personal' ? 'bg-[#a81c24] text-white' : 'text-gray-500 hover:text-gray-700'}`}
+                >
+                    Personal disponible
+                </button>
+            </div>
+
+        {assignTab === 'programar' ? (
+        <div className="flex gap-4">
+            {/* Kanban principal */}
+            <div className="min-w-0 flex-1">
+                <label className="mb-4 flex items-center gap-2 rounded-md border border-gray-300 px-3 py-2 text-gray-500 focus-within:border-[#a81c24] w-fit">
                     <Search size={15} />
                     <input
                         placeholder="Buscar empleado..."
                         value={search}
                         onChange={(e) => setSearch(e.target.value)}
-                        className="w-full max-w-[192px] border-0 bg-transparent text-xs text-gray-700 outline-none"
+                        className="border-0 bg-transparent text-xs text-gray-700 outline-none w-48"
                     />
                 </label>
+                <KanbanPositions
+                    workPositionsList={workPositionsList}
+                    assignableEmployees={assignableEmployees}
+                    batches={batches}
+                    calendars={calendars}
+                    search={search}
+                    contractFilter={contractFilter}
+                    onSetDay={(uid, dayISO, calId, posId) => setEmployeeDate(uid, dayISO, calId, posId)}
+                    onDayClick={(uid, dayISO, rect, positionId) => setOpenDayPicker({ uid, dayISO, rect, positionId })}
+                    openDayPicker={openDayPicker}
+                    onCloseDayPicker={() => setOpenDayPicker(null)}
+                    shiftLabel={shiftLabel}
+                    shiftBadgeLetter={shiftBadgeLetter}
+                    dayPositionId={dayPositionId}
+                    setDayPositionId={setDayPositionId}
+                    visibleDates={visibleDates}
+                    selectedWeekdays={selectedWeekdays}
+                    batchCoversDay={batchCoversDay}
+                />
             </div>
-            {dayHeaders}
-            <div className="overflow-auto rounded-xl border border-gray-200 bg-white" onScroll={() => setOpenDayPicker(null)}>
-                <table className="w-full min-w-[950px] border-collapse">
-                    <thead>
-                        <tr>
-                            <th className="border-b border-gray-100 bg-gray-50 px-3 py-3 text-left text-[10px] font-bold text-gray-500 uppercase">Empleado</th>
-                            <th className="border-b border-gray-100 bg-gray-50 px-3 py-3 text-left text-[10px] font-bold text-gray-500 uppercase">Cargo</th>
-                            <th className="border-b border-gray-100 bg-gray-50 px-3 py-3 text-left text-[10px] font-bold text-gray-500 uppercase">Contrato</th>
-                            {workPositionsList.length > 0 && (
-                                <th className="border-b border-gray-100 bg-gray-50 px-3 py-3 text-left text-[10px] font-bold text-gray-500 uppercase">Puesto</th>
-                            )}
-                            <th className="border-b border-gray-100 bg-gray-50 px-2 py-3 text-center text-[10px] font-bold text-gray-500 uppercase">Todos los días</th>
-                            {thDays}
-                        </tr>
-                    </thead>
-                    <tbody>
-                        {employees.map((e) => (
-                            <tr key={e.uid}>
-                                <td className="border-b border-gray-100 px-3 py-2">
-                                    <div className="flex items-center gap-2">
-                                        <span className="flex h-7 w-7 flex-none items-center justify-center rounded-full bg-gray-100 text-[11px] font-semibold text-gray-500">
-                                            {initials(e.name)}
-                                        </span>
-                                        <strong className="text-sm font-medium text-gray-900">{e.name}</strong>
+        </div>
+        ) : (
+        /* Vista: Personal disponible */
+        <div className="rounded-xl border border-gray-200 bg-white overflow-hidden">
+            <div className="flex border-b border-gray-200">
+                {([['fijo', `Fijos (${fijoCount})`], ['temporal', `Temporales (${temporalCount})`]] as const).map(([val, label]) => (
+                    <button
+                        key={val}
+                        onClick={() => setContractFilter(contractFilter === val ? 'all' : val)}
+                        className={`px-6 py-3 text-sm font-bold transition-colors ${
+                            contractFilter === val
+                                ? 'border-b-2 border-[#a81c24] text-[#a81c24]'
+                                : 'text-gray-400 hover:text-gray-600'
+                        }`}
+                    >
+                        {label}
+                    </button>
+                ))}
+            </div>
+            <div className="grid grid-cols-1 gap-0 divide-y divide-gray-100 sm:grid-cols-2 lg:grid-cols-3">
+                {assignableEmployees
+                    .filter((e) => {
+                        const isFijo = (e.contrato?.name ?? '').toLowerCase().includes('fijo');
+                        if (contractFilter === 'fijo') return isFijo;
+                        if (contractFilter === 'temporal') return !isFijo;
+                        return true;
+                    })
+                    .map((emp) => {
+                        const isAdded = addedEmployeeUids.has(emp.uid);
+                        const rangeDaysStatus = visibleDates.filter((d) => selectedWeekdays.includes(isoWeekday(d))).map(toIsoDate).map((iso) => {
+                            const batch = batches.find((b) => b.employeeUids.includes(emp.uid) && batchCoversDay(b, iso));
+                            return { iso, assigned: !!batch };
+                        });
+                        const assignedCount = rangeDaysStatus.filter((d) => d.assigned).length;
+                        const freeCount = rangeDaysStatus.filter((d) => !d.assigned).length;
+                        return (
+                            <div key={emp.uid} className={`p-4 ${isAdded ? 'bg-[#f6fde8]' : 'bg-white'}`}>
+                                <div className="flex items-center gap-3 mb-3">
+                                    <div className={`flex h-10 w-10 flex-none items-center justify-center rounded-full text-xs font-bold ${isAdded ? 'bg-[#95c020] text-white' : 'bg-gray-100 text-gray-500'}`}>
+                                        {emp.name.split(' ').map((n: string) => n[0]).slice(0, 2).join('')}
                                     </div>
-                                </td>
-                                <td className="border-b border-gray-100 px-3 py-2 text-sm text-gray-600">{e.cargo?.name ?? '—'}</td>
-                                <td className="border-b border-gray-100 px-3 py-2 text-sm">
-                                    {e.contrato?.name ? (
-                                        <span className={contractTextColor(e.contrato.name)}>{e.contrato.name}</span>
-                                    ) : (
-                                        <span className="text-gray-300">—</span>
-                                    )}
-                                </td>
-                                {workPositionsList.length > 0 && (
-                                    <td className="border-b border-gray-100 px-3 py-2">
-                                        <select
-                                            value={employeePositionId[e.uid] ?? ''}
-                                            onChange={(ev) => {
-                                                const posId = ev.target.value ? Number(ev.target.value) : null;
-                                                setEmployeePositionId((prev) => ({ ...prev, [e.uid]: posId }));
-                                            }}
-                                            className="rounded border border-gray-300 px-2 py-1 text-xs text-gray-700 focus:border-[#a81c24] focus:outline-none"
-                                        >
-                                            <option value="">Sin puesto</option>
-                                            {workPositionsList.filter((wp) => wp.active).map((wp) => (
-                                                <option key={wp.id} value={wp.id}>{wp.attraction ? `${wp.attraction} · ${wp.name}` : wp.name}</option>
-                                            ))}
-                                        </select>
-                                    </td>
-                                )}
-                                <td className="border-b border-gray-100 px-2 py-2 text-center">
-                                    <span className="inline-flex items-center gap-1">
-                                        {calendars.map((cal) => (
-                                            <button
-                                                key={cal.id}
-                                                title={`Poner ${shiftLabel(cal)} todos los días elegidos a ${e.name}`}
-                                                onClick={() => setEmployeeAllSelectedWeekdays(e.uid, cal.id, employeePositionId[e.uid] ?? null)}
-                                                className={`flex h-6 w-6 items-center justify-center rounded text-[10px] font-bold text-white hover:opacity-80 ${shiftColor(cal.shift_type).badge}`}
-                                            >
-                                                {shiftBadgeLetter(cal)}
-                                            </button>
-                                        ))}
-                                        <button
-                                            title={`Dejar sin asignar todos los días elegidos a ${e.name}`}
-                                            onClick={() => setEmployeeAllSelectedWeekdays(e.uid, null, employeePositionId[e.uid] ?? null)}
-                                            className="flex h-6 w-6 items-center justify-center rounded border border-gray-300 text-gray-400 hover:bg-gray-50"
-                                        >
-                                            <X size={11} />
-                                        </button>
-                                    </span>
-                                </td>
-                                {renderDayCells(e, employeePositionId[e.uid] ?? null)}
-                            </tr>
-                        ))}
-                    </tbody>
-                </table>
+                                    <div className="min-w-0 flex-1">
+                                        <p className={`truncate text-sm font-semibold ${isAdded ? 'text-[#5e7a15]' : 'text-gray-800'}`}>{emp.name}</p>
+                                        <p className="text-xs text-gray-400">
+                                            {assignedCount > 0 ? `${assignedCount} prog.` : ''}{assignedCount > 0 && freeCount > 0 ? ' · ' : ''}{freeCount > 0 ? `${freeCount} libre${freeCount !== 1 ? 's' : ''}` : assignedCount === 0 ? 'Sin días' : ''}
+                                        </p>
+                                    </div>
+                                    <button
+                                        onClick={() => setAddedEmployeeUids((prev) => {
+                                            const next = new Set(prev);
+                                            if (next.has(emp.uid)) next.delete(emp.uid);
+                                            else next.add(emp.uid);
+                                            return next;
+                                        })}
+                                        className={`flex-none rounded-full w-7 h-7 flex items-center justify-center text-sm font-bold transition-colors ${isAdded ? 'bg-[#95c020] text-white' : 'border-2 border-gray-300 text-gray-400 hover:border-[#a81c24] hover:text-[#a81c24]'}`}
+                                    >
+                                        {isAdded ? '✓' : '+'}
+                                    </button>
+                                </div>
+                                {/* Días en tiempo real */}
+                                <div className="flex gap-1">
+                                    {rangeDaysStatus.map(({ iso, assigned: dayAssigned }) => {
+                                        const dayName = new Date(iso + 'T12:00:00').toLocaleDateString('es-CO', { weekday: 'short' }).slice(0, 2).toUpperCase();
+                                        const bg = dayAssigned ? 'bg-[#eaf3d3] text-[#5e7a15]' : 'bg-gray-100 text-gray-400';
+                                        return (
+                                            <div key={iso} className={`flex flex-1 flex-col items-center rounded-lg py-1.5 text-center ${bg}`}>
+                                                <span className="text-[9px] font-bold uppercase leading-none">{dayName}</span>
+                                                <span className="text-[11px] font-bold leading-tight">{iso.slice(8)}</span>
+                                                <span className="text-[9px] leading-none">{dayAssigned ? '✓' : '·'}</span>
+                                            </div>
+                                        );
+                                    })}
+                                </div>
+                            </div>
+                        );
+                    })}
             </div>
-        </>
+        </div>
+        )}
+        </div>
     );
 };
 
@@ -1518,50 +1155,11 @@ export default function Programaciones() {
                                 <FileSpreadsheet size={14} /> Descargar plantilla
                             </a>
 
-                            {templateUsesPositions && (
-                                <select
-                                    value={templateCalendarId ?? ''}
-                                    onChange={(event) => setTemplateCalendarId(event.target.value ? Number(event.target.value) : null)}
-                                    disabled={uploadingTemplate}
-                                    title="Horario que se aplicará a todos los turnos de la plantilla"
-                                    className="rounded-md border border-gray-300 px-2 py-1.5 text-xs"
-                                >
-                                    <option value="">Horario de la plantilla…</option>
-                                    {sortedCalendars.map((calendar) => (
-                                        <option key={calendar.id} value={calendar.id}>
-                                            {shiftLabel(calendar)} ({calendar.hora_entrada?.slice(0, 5)} - {calendar.hora_salida?.slice(0, 5)})
-                                        </option>
-                                    ))}
-                                </select>
-                            )}
-
-                            {!templateUsesPositions &&
-                                TEMPLATE_SHIFTS.map(({ key, label }) => (
-                                    <select
-                                        key={key}
-                                        value={templateShiftCalendars[key] ?? ''}
-                                        onChange={(event) =>
-                                            setTemplateShiftCalendars((current) => ({
-                                                ...current,
-                                                [key]: event.target.value ? Number(event.target.value) : null,
-                                            }))
-                                        }
-                                        disabled={uploadingTemplate}
-                                        title={`Horario que se aplicará a las celdas marcadas como ${label}`}
-                                        className="rounded-md border border-gray-300 px-2 py-1.5 text-xs"
-                                    >
-                                        <option value="">{label}: elegir horario…</option>
-                                        {sortedCalendars.map((calendar) => (
-                                            <option key={calendar.id} value={calendar.id}>
-                                                {label}: {calendar.hora_entrada?.slice(0, 5)} - {calendar.hora_salida?.slice(0, 5)}
-                                            </option>
-                                        ))}
-                                    </select>
-                                ))}
+                            {/* Áreas fijas: el horario va directamente en cada celda de la plantilla */}
 
                             <label
                                 className={`flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-semibold ${
-                                    uploadingTemplate || !templateShiftsChosen
+                                    uploadingTemplate
                                         ? 'cursor-not-allowed border-gray-300 text-gray-400'
                                         : 'cursor-pointer border-[#a81c24] text-[#a81c24] hover:bg-[#a81c24] hover:text-white'
                                 }`}
@@ -1572,7 +1170,7 @@ export default function Programaciones() {
                                     type="file"
                                     accept=".xlsx"
                                     className="hidden"
-                                    disabled={uploadingTemplate || !templateShiftsChosen}
+                                    disabled={uploadingTemplate}
                                     onChange={(event) => {
                                         const file = event.target.files?.[0];
                                           setTemplateFile(file ?? null);
@@ -1879,11 +1477,9 @@ export default function Programaciones() {
                             return (
                                 <div key={item.id} className="group flex items-center gap-3 px-4 py-3">
                                     <span className={`h-2 w-2 flex-none rounded-full ${color.dot}`} />
-                                    <span className="w-5 flex-none font-mono text-xs font-bold text-gray-400">{shiftBadgeLetter(item)}</span>
                                     <span className="flex-1 text-sm font-medium text-gray-800">{shiftLabel(item)}</span>
-                                    <span className="flex-none font-mono text-xs text-gray-500">{formatHours(item)}</span>
                                     <span className="flex flex-none items-center gap-2 opacity-0 transition-opacity group-hover:opacity-100">
-                                        <button onClick={() => setEditing(item.id)} title="Editar">
+                                        <button onClick={() => { setEditing(item.id); setEditStart(item.hora_entrada?.slice(0,5) ?? ''); setEditEnd(item.hora_salida?.slice(0,5) ?? ''); }} title="Editar">
                                             <Edit3 size={14} className="text-gray-400 hover:text-gray-600" />
                                         </button>
                                         <button onClick={() => setDeletingCalendar(item.id)} title="Eliminar">
@@ -1935,7 +1531,35 @@ export default function Programaciones() {
                     </p>
                 )}
                 {schedulingMode === 'fijo' ? (
-                    renderAssignmentBody()
+                    <DayAssignmentCalendar
+                        operatingDays={operatingDays}
+                        isClosedDay={(dayISO) =>
+                            isParkClosed(dayISO, auth?.user?.area_high_season_ranges ?? [], auth?.user?.park_closed_exit_times ?? DEFAULT_CLOSED_DAY_EXIT_TIMES, holidays)
+                        }
+                        rangeDates={rangeDates}
+                        calendarMonths={calendarMonths}
+                        calendars={calendars}
+                        shiftLabel={shiftLabel}
+                        shiftBadgeLetter={shiftBadgeLetter}
+                        workPositionsList={workPositionsList}
+                        attractions={attractions}
+                        selectedAttraction={selectedAttraction}
+                        onSelectAttraction={(a) => { setSelectedAttraction(a); setSelectedWorkPositionId(null); }}
+                        selectedWorkPositionId={selectedWorkPositionId}
+                        onSelectWorkPosition={setSelectedWorkPositionId}
+                        onEditPosition={setEditingPosition}
+                        onDeletePosition={setDeletingPosition}
+                        employeesList={employeesList}
+                        batches={batches}
+                        scheduleByEmployee={scheduleByEmployee}
+                        onSetEmployeeDate={setEmployeeDate}
+                        absenceForDay={absenceFor}
+                        onEditCalendar={(id) => { const c = calendars.find(x => x.id === id); setEditing(id); setEditStart(c?.hora_entrada?.slice(0,5) ?? ''); setEditEnd(c?.hora_salida?.slice(0,5) ?? ''); }}
+                        onCreateCalendar={() => setCreatingCalendar(true)}
+                        visibleDates={visibleDates}
+                        selectedWeekdays={selectedWeekdays}
+                        dayPositionId={dayPositionId}
+                    />
                 ) : workPositionsList.length === 0 ? (
                     <div className="rounded-xl border border-dashed border-gray-300 bg-gray-50 p-6 text-center text-sm text-gray-500">
                         <p className="m-0">No hay atracciones ni puestos configurados para esta área todavía.</p>
@@ -1950,7 +1574,7 @@ export default function Programaciones() {
                     <DayAssignmentCalendar
                         operatingDays={operatingDays}
                         isClosedDay={(dayISO) =>
-                            isParkClosed(dayISO, auth?.user?.area_high_season_ranges ?? [], auth?.user?.park_closed_exit_times ?? DEFAULT_CLOSED_DAY_EXIT_TIMES)
+                            isParkClosed(dayISO, auth?.user?.area_high_season_ranges ?? [], auth?.user?.park_closed_exit_times ?? DEFAULT_CLOSED_DAY_EXIT_TIMES, holidays)
                         }
                         rangeDates={rangeDates}
                         calendarMonths={calendarMonths}
@@ -1973,8 +1597,11 @@ export default function Programaciones() {
                         scheduleByEmployee={scheduleByEmployee}
                         onSetEmployeeDate={setEmployeeDate}
                         absenceForDay={absenceFor}
-                        onEditCalendar={(calendar) => setEditing(calendar)}
+                        onEditCalendar={(id) => { const c = calendars.find(x => x.id === id); setEditing(id); setEditStart(c?.hora_entrada?.slice(0,5) ?? ''); setEditEnd(c?.hora_salida?.slice(0,5) ?? ''); }}
                         onCreateCalendar={() => setCreatingCalendar(true)}
+                        visibleDates={visibleDates}
+                        selectedWeekdays={selectedWeekdays}
+                        dayPositionId={dayPositionId}
                     />
                      )}
             </section>
@@ -1990,14 +1617,33 @@ export default function Programaciones() {
                             </button>
                             <p className="mb-1 text-xs font-bold tracking-widest text-gray-400 uppercase">Configuración del turno</p>
                             <h2 className="text-xl font-semibold text-gray-900">Editar {shiftLabel(current)}</h2>
-                            <p className="mt-1 mb-6 text-sm text-gray-500">Actualiza el horario y se reflejará en toda la programación.</p>
+                            <p className="mt-1 mb-4 text-sm text-gray-500">Actualiza el horario y se reflejará en toda la programación.</p>
+                            <p className="mb-1.5 text-xs font-bold text-gray-500">Turnos predefinidos</p>
+                            <div className="mb-4 flex flex-wrap gap-2">
+                                {[
+                                    { label: '7:00 – 17:00', start: '07:00', end: '17:00' },
+                                    { label: '8:00 – 18:00', start: '08:00', end: '18:00' },
+                                    { label: '6:00 – 14:00', start: '06:00', end: '14:00' },
+                                    { label: '14:00 – 22:00', start: '14:00', end: '22:00' },
+                                    { label: '22:00 – 6:00', start: '22:00', end: '06:00' },
+                                ].map((t) => (
+                                    <button
+                                        key={t.label}
+                                        type="button"
+                                        onClick={() => { setEditStart(t.start); setEditEnd(t.end); }}
+                                        className={`rounded-full border px-3 py-1 text-xs font-medium transition-colors ${editStart === t.start && editEnd === t.end ? 'border-[#a81c24] bg-[#a81c24] text-white' : 'border-gray-300 text-gray-600 hover:border-[#a81c24] hover:text-[#a81c24]'}`}
+                                    >
+                                        {t.label}
+                                    </button>
+                                ))}
+                            </div>
                             <div className="grid grid-cols-2 gap-3">
                                 <label className="text-xs font-bold text-gray-600">
                                     Hora de inicio
                                     <input
-                                        name="start"
                                         type="time"
-                                        defaultValue={current.hora_entrada?.slice(0, 5) ?? ''}
+                                        value={editStart}
+                                        onChange={e => setEditStart(e.target.value)}
                                         required
                                         className="mt-1.5 w-full rounded-md border border-gray-300 px-3 py-2 text-sm font-medium text-gray-800 focus:border-[#a81c24] focus:ring-2 focus:ring-[#a81c24]/30 focus:outline-none"
                                     />
@@ -2005,9 +1651,9 @@ export default function Programaciones() {
                                 <label className="text-xs font-bold text-gray-600">
                                     Hora de fin
                                     <input
-                                        name="end"
                                         type="time"
-                                        defaultValue={current.hora_salida?.slice(0, 5) ?? ''}
+                                        value={editEnd}
+                                        onChange={e => setEditEnd(e.target.value)}
                                         required
                                         className="mt-1.5 w-full rounded-md border border-gray-300 px-3 py-2 text-sm font-medium text-gray-800 focus:border-[#a81c24] focus:ring-2 focus:ring-[#a81c24]/30 focus:outline-none"
                                     />
@@ -2039,15 +1685,35 @@ export default function Programaciones() {
                         </button>
                         <p className="mb-1 text-xs font-bold tracking-widest text-gray-400 uppercase">Configuración del turno</p>
                         <h2 className="text-xl font-semibold text-gray-900">Nuevo turno</h2>
-                        <p className="mt-1 mb-6 text-sm text-gray-500">
+                        <p className="mt-1 mb-4 text-sm text-gray-500">
                             Define el horario de este turno para {areaName}. Va a quedar disponible para toda el área.
                         </p>
+                        <p className="mb-1.5 text-xs font-bold text-gray-500">Turnos predefinidos</p>
+                        <div className="mb-4 flex flex-wrap gap-2">
+                            {[
+                                { label: '7:00 – 17:00', start: '07:00', end: '17:00' },
+                                { label: '8:00 – 18:00', start: '08:00', end: '18:00' },
+                                { label: '6:00 – 14:00', start: '06:00', end: '14:00' },
+                                { label: '14:00 – 22:00', start: '14:00', end: '22:00' },
+                                { label: '22:00 – 6:00', start: '22:00', end: '06:00' },
+                            ].map((t) => (
+                                <button
+                                    key={t.label}
+                                    type="button"
+                                    onClick={() => { setNewStart(t.start); setNewEnd(t.end); }}
+                                    className={`rounded-full border px-3 py-1 text-xs font-medium transition-colors ${newStart === t.start && newEnd === t.end ? 'border-[#a81c24] bg-[#a81c24] text-white' : 'border-gray-300 text-gray-600 hover:border-[#a81c24] hover:text-[#a81c24]'}`}
+                                >
+                                    {t.label}
+                                </button>
+                            ))}
+                        </div>
                         <div className="grid grid-cols-2 gap-3">
                             <label className="text-xs font-bold text-gray-600">
                                 Hora de inicio
                                 <input
-                                    name="start"
                                     type="time"
+                                    value={newStart}
+                                    onChange={e => setNewStart(e.target.value)}
                                     required
                                     className="mt-1.5 w-full rounded-md border border-gray-300 px-3 py-2 text-sm font-medium text-gray-800 focus:border-[#a81c24] focus:ring-2 focus:ring-[#a81c24]/30 focus:outline-none"
                                 />
@@ -2055,8 +1721,9 @@ export default function Programaciones() {
                             <label className="text-xs font-bold text-gray-600">
                                 Hora de fin
                                 <input
-                                    name="end"
                                     type="time"
+                                    value={newEnd}
+                                    onChange={e => setNewEnd(e.target.value)}
                                     required
                                     className="mt-1.5 w-full rounded-md border border-gray-300 px-3 py-2 text-sm font-medium text-gray-800 focus:border-[#a81c24] focus:ring-2 focus:ring-[#a81c24]/30 focus:outline-none"
                                 />
@@ -2065,8 +1732,8 @@ export default function Programaciones() {
                         <label className="mt-3 block text-xs font-bold text-gray-600">
                             Tipo
                             <select
-                                name="shift_type"
-                                defaultValue="D"
+                                value={newShiftType}
+                                onChange={e => setNewShiftType(e.target.value)}
                                 required
                                 className="mt-1.5 w-full rounded-md border border-gray-300 px-3 py-2 text-sm font-medium text-gray-800 focus:border-[#a81c24] focus:ring-2 focus:ring-[#a81c24]/30 focus:outline-none"
                             >

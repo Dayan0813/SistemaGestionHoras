@@ -25,7 +25,14 @@ use App\Http\Controllers\ProgramationsController;
  *   traían además una sección de ausencias (VAC/INC por empleado), que se sigue leyendo.
  */
 class AreaScheduleTemplateImport implements ToCollection, WithMultipleSheets{
-    private const FIRST_DAY_COLUMN = 2; // 0 = Cédula/ID, 1 = Nombre/Puesto
+    // Plantilla variable nueva: 0=ID, 1=Puesto, 2=Horario, luego días
+    private const FIRST_DAY_COLUMN_VARIABLE = 3;
+    // Plantilla variable vieja: 0=ID, 1=Puesto, luego días
+    private const FIRST_DAY_COLUMN_VARIABLE_LEGACY = 2;
+    // Plantilla fija nueva: 0=Cédula, 1=Nombre, 2=Días descanso, luego días
+    private const FIRST_DAY_COLUMN_FIXED = 3;
+    // Plantilla fija vieja (sin columna de descanso): 0=Cédula, 1=Nombre, luego días
+    private const FIRST_DAY_COLUMN_FIXED_LEGACY = 2;
 
     private array $errors = [];
      private array $warnings = [];
@@ -244,18 +251,30 @@ class AreaScheduleTemplateImport implements ToCollection, WithMultipleSheets{
         return $this->dates[$day - 1];
     }
 
+    private int $firstDayColumn = self::FIRST_DAY_COLUMN_VARIABLE;
+
     private function cell($row, int $day): string
     {
-        return trim((string) ($row[self::FIRST_DAY_COLUMN - 1 + $day] ?? ''));
+        return trim((string) ($row[$this->firstDayColumn - 1 + $day] ?? ''));
+    }
+
+    /** Detecta si la plantilla fija trae la columna C de días de descanso (plantilla nueva). */
+    private function detectFixedFormat(Collection $rows): bool
+    {
+        $headerRow = $rows->get(1);
+        if ($headerRow === null) return false;
+        $col2 = strtolower(trim((string) ($headerRow[2] ?? '')));
+        return str_contains($col2, 'descanso') || str_contains($col2, 'dias');
     }
 
     // ---------------------------------------------------------------- Área fija
 
     private function buildFixedPlan(Collection $rows): void
     {
+        $hasRestColumn = $this->detectFixedFormat($rows);
+        $this->firstDayColumn = $hasRestColumn ? self::FIRST_DAY_COLUMN_FIXED : self::FIRST_DAY_COLUMN_FIXED_LEGACY;
+
         $seenCedulas = [];
-        // Un solo mensaje por turno sin horario elegido, en vez de uno por celda.
-        $missingTurno = [];
 
         foreach ($rows->slice(2) as $rowIndex => $row) {
             $cedula = trim((string) ($row[0] ?? ''));
@@ -277,6 +296,15 @@ class AreaScheduleTemplateImport implements ToCollection, WithMultipleSheets{
                 continue;
             }
 
+            // Columna C (índice 2): días de descanso (solo en plantilla nueva)
+            $workDays = null;
+            if ($hasRestColumn) {
+                $restCell = trim((string) ($row[2] ?? ''));
+                if ($restCell !== '') {
+                    $workDays = $this->parseRestDays($restCell);
+                }
+            }
+
             $days = [];
             for ($day = 1; $day <= $this->dayCount; $day++) {
                 $cellValue = $this->cell($row, $day);
@@ -285,21 +313,34 @@ class AreaScheduleTemplateImport implements ToCollection, WithMultipleSheets{
                 }
                 $parsed = $this->parseCell($cellValue);
                 if ($parsed === null) {
-                    $this->errors[] = "Fila {$excelRow} ({$employee->name}), día {$this->dateLabel($day)}: valor '{$cellValue}' no reconocido. Use Apertura, Normal, Cierre, D, VAC o INC.";
-                    continue;
-                }
-                if ($parsed['type'] === 'shift' && array_key_exists('calendar_id', $parsed) && $parsed['calendar_id'] === null) {
-                    $turno = ucfirst(strtolower($cellValue));
-                    $missingTurno[$turno] = "Debe elegir el horario de {$turno} al subir la plantilla.";
+                    $this->errors[] = "Fila {$excelRow} ({$employee->name}), día {$this->dateLabel($day)}: valor '{$cellValue}' no reconocido. Use el horario del turno (ej. 08:00-18:00), D, VAC o INC.";
                     continue;
                 }
                 $days[$day] = $parsed;
             }
-            $this->plan[$cedula] = ['employee' => $employee, 'days' => $days];
+            $this->plan[$cedula] = ['employee' => $employee, 'days' => $days, 'work_days' => $workDays];
         }
-        foreach ($missingTurno as $message) {
-            array_unshift($this->errors, $message);
+    }
+
+    /**
+     * Convierte "Sáb, Dom" → [6, 7] (isoWeekday). Acepta separadores , / ; y espacios.
+     */
+    private function parseRestDays(string $value): ?array
+    {
+        $map = array_flip(array_map('mb_strtolower', \App\Exports\AreaScheduleTemplateExport::REST_DAY_NAMES));
+        $parts = preg_split('/[\s,;\/]+/u', mb_strtolower(trim($value)));
+        $days = [];
+        foreach ($parts as $part) {
+            $part = trim($part);
+            if ($part === '') continue;
+            if (isset($map[$part])) {
+                $days[] = $map[$part] + 1; // isoWeekday 1=Lun…7=Dom
+            }
         }
+        if (empty($days)) return null;
+        // work_days = días que SÍ trabaja = todos menos los de descanso
+        $allDays = [1, 2, 3, 4, 5, 6, 7];
+        return array_values(array_diff($allDays, $days));
     }
 
     /** Id del horario elegido para un turno, solo si pertenece al área. */
@@ -355,115 +396,191 @@ class AreaScheduleTemplateImport implements ToCollection, WithMultipleSheets{
 
     private function buildVariablePlan(Collection $rows): void
     {
-        $calendar = $this->calendarId
-            ? calendars::where('id', $this->calendarId)->where('area_id', $this->areaId)->first()
-            : null;
-        if (!$calendar) {
-            $this->errors[] = 'Debe elegir un horario válido del área para subir la plantilla.';
-            return;
+        // Detectar si es plantilla nueva (col C = Horario) o vieja (sin esa columna)
+        $headerRow = $rows->get(1);
+        $col2Header = strtolower(trim((string) ($headerRow[2] ?? '')));
+        $isNewFormat = str_contains($col2Header, 'horario');
+        $this->firstDayColumn = $isNewFormat
+            ? self::FIRST_DAY_COLUMN_VARIABLE
+            : self::FIRST_DAY_COLUMN_VARIABLE_LEGACY;
+
+        // Plantilla vieja: requiere calendar_id al subir
+        if (!$isNewFormat) {
+            $calendar = $this->calendarId
+                ? calendars::where('id', $this->calendarId)->where('area_id', $this->areaId)->first()
+                : null;
+            if (!$calendar) {
+                $this->errors[] = 'Debe elegir un horario válido del área para subir la plantilla.';
+                return;
+            }
         }
 
+        // Cargar calendarios del área para resolver horarios de la columna C
+        $areaCalendars = calendars::where('area_id', $this->areaId)
+            ->where('is_custom', false)->get();
+
         $positions = WorkPosition::where('area_id', $this->areaId)->get()->keyBy('id');
-        // [cedula][dia] => ['position' => nombre, 'row' => fila excel]
+        // [cedula][dia] => ['position' => nombre, 'position_id' => id, 'calendar_id' => id, 'row' => fila]
         $assignments = [];
-        // [cedula][dia] => 'vacaciones' | 'incapacidad'
-        $absences = [];
+        // [cedula] => array de isoWeekdays en que trabaja (de la sección DESCANSOS)
+        $workDaysByEmployee = [];
         $section = 'positions';
 
         foreach ($rows->slice(2) as $rowIndex => $row) {
-            $key = trim((string) ($row[0] ?? ''));
+            $key   = trim((string) ($row[0] ?? ''));
             $label = trim((string) ($row[1] ?? ''));
             $excelRow = $this->excelRow($rowIndex);
 
             if ($label === AreaScheduleTemplateExport::ABSENCES_MARKER) {
-                $section = 'absences_header';
-                continue;
+                $section = 'absences_header'; continue;
+            }
+            if ($label === AreaScheduleTemplateExport::DESCANSOS_MARKER) {
+                $section = 'descansos_header'; continue;
             }
             if ($section === 'absences_header') {
-                $section = 'absences';
-                continue;
+                $section = 'absences'; continue;
+            }
+            if ($section === 'descansos_header') {
+                $section = 'descansos'; continue; // fila de encabezado Lun…Dom
             }
             if (str_starts_with($label, AreaScheduleTemplateExport::CONVENTION_PREFIX)) {
                 break;
             }
-            if ($key === '') {
-                continue;
-            }
+            if ($key === '') continue;
 
             if ($section === 'positions') {
                 $position = $positions->get((int) $key);
                 if (!$position) {
-                    $this->errors[] = "Fila {$excelRow}: el puesto '{$label}' no existe en esta área. Descargue de nuevo la plantilla.";
+                    $this->errors[] = "Fila {$excelRow}: el puesto '{$label}' no existe. Descargue de nuevo la plantilla.";
                     continue;
                 }
+
+                // Columna C: horario del puesto (solo plantilla nueva)
+                $rowCalendar = null;
+                if ($isNewFormat) {
+                    $horarioCell = trim((string) ($row[2] ?? ''));
+                    if ($horarioCell !== '') {
+                        $rowCalendar = $this->resolveCalendarByHorario($horarioCell, $areaCalendars, $excelRow);
+                    }
+                } else {
+                    $rowCalendar = $calendar ?? null;
+                }
+
                 for ($day = 1; $day <= $this->dayCount; $day++) {
                     $cellValue = $this->cell($row, $day);
-                    if ($cellValue === '') {
-                        continue;
-                    }
+                    if ($cellValue === '') continue;
                     $this->filledDays[$day] = true;
                     $employee = $this->findEmployee($cellValue);
                     if (!$employee) {
-                        $this->errors[] = "Fila {$excelRow} ({$label}), día {$this->dateLabel($day)}: el empleado '{$cellValue}' no se encontró. Descargue de nuevo la plantilla.";
+                        $this->errors[] = "Fila {$excelRow} ({$label}), día {$this->dateLabel($day)}: empleado '{$cellValue}' no encontrado.";
                         continue;
                     }
                     $cedula = trim((string) $employee->documentos);
                     if (isset($assignments[$cedula][$day])) {
-                        $previous = $assignments[$cedula][$day];
-                        $employeeLabel = AreaScheduleTemplateExport::employeeLabel($employee);
-                        $this->errors[] = "Fila {$excelRow} ({$label}), día {$this->dateLabel($day)}: {$employeeLabel} ya está asignado al puesto '{$previous['position']}' (fila {$previous['row']}) ese mismo día.";
+                        $prev = $assignments[$cedula][$day];
+                        $this->errors[] = "Fila {$excelRow} ({$label}), día {$this->dateLabel($day)}: "
+                            . AreaScheduleTemplateExport::employeeLabel($employee)
+                            . " ya está en puesto '{$prev['position']}' (fila {$prev['row']}).";
                         continue;
                     }
-                    $assignments[$cedula][$day] = ['position' => $label, 'position_id' => $position->id, 'row' => $excelRow];
+                    $assignments[$cedula][$day] = [
+                        'position'    => $label,
+                        'position_id' => $position->id,
+                        'calendar'    => $rowCalendar,
+                        'row'         => $excelRow,
+                    ];
                 }
                 continue;
             }
 
-            // Sección de ausencias
-            $employee = $this->employeesByCedula->get($key);
-            if (!$employee) {
-                $this->errors[] = "Fila {$excelRow}: la cédula '{$key}' no corresponde a ningún empleado activo de esta área.";
+            if ($section === 'descansos') {
+                // Fila única: columnas desde $this->firstDayColumn en adelante = días del período.
+                // Cada celda contiene el nombre del empleado que descansa ese día concreto.
+                for ($day = 1; $day <= $this->dayCount; $day++) {
+                    $empName = trim((string) ($row[$this->firstDayColumn - 1 + $day] ?? ''));
+                    if ($empName === '') continue;
+                    $emp = $this->findEmployee($empName);
+                    if (!$emp) continue;
+                    $cedula = trim((string) $emp->documentos);
+                    $isoWeekday = Carbon::parse($this->dateLabel($day))->isoWeekday();
+                    if (!isset($workDaysByEmployee[$cedula])) {
+                        $workDaysByEmployee[$cedula] = [1,2,3,4,5,6,7];
+                    }
+                    $workDaysByEmployee[$cedula] = array_values(
+                        array_diff($workDaysByEmployee[$cedula], [$isoWeekday])
+                    );
+                }
+                $section = 'done';
                 continue;
             }
-            for ($day = 1; $day <= $this->dayCount; $day++) {
-                $cellValue = strtoupper($this->cell($row, $day));
-                if ($cellValue === '') {
-                    continue;
+
+            // Sección de ausencias (plantillas viejas)
+            if ($section === 'absences') {
+                $employee = $this->employeesByCedula->get($key);
+                if (!$employee) continue;
+                for ($day = 1; $day <= $this->dayCount; $day++) {
+                    $cellValue = strtoupper($this->cell($row, $day));
+                    if ($cellValue === '') continue;
+                    $this->filledDays[$day] = true;
                 }
-                $this->filledDays[$day] = true;
-                if (!in_array($cellValue, ['VAC', 'INC'], true)) {
-                    $this->errors[] = "Fila {$excelRow} ({$employee->name}), día {$this->dateLabel($day)}: valor '{$cellValue}' no reconocido. En ausencias use VAC o INC.";
-                    continue;
-                }
-                $absences[$key][$day] = $cellValue === 'VAC' ? 'vacaciones' : 'incapacidad';
             }
         }
 
-        foreach ($absences as $cedula => $days) {
-            foreach ($days as $day => $type) {
-                if (isset($assignments[$cedula][$day])) {
-                    $name = AreaScheduleTemplateExport::employeeLabel($this->employeesByCedula->get($cedula));
-                    $label = $type === 'vacaciones' ? 'VAC' : 'INC';
-                    $this->errors[] = "Día {$this->dateLabel($day)}: {$name} tiene {$label} pero está asignado al puesto '{$assignments[$cedula][$day]['position']}' (fila {$assignments[$cedula][$day]['row']}).";
-                }
-            }
-        }
-        if ($this->hasErrors()) {
-            return;
-        }
+        if ($this->hasErrors()) return;
 
-        foreach (array_unique(array_merge(array_keys($assignments), array_keys($absences))) as $cedula) {
-            $cedula = (string) $cedula;
-            // Los días que no aparecen descansan (groupConsecutiveDays los toma como 'rest').
-            $days = [];
-            foreach ($assignments[$cedula] ?? [] as $day => $assignment) {
-                $days[$day] = ['type' => 'shift', 'calendar_id' => $calendar->id, 'work_position_id' => $assignment['position_id']];
+        foreach (array_keys($assignments) as $cedula) {
+            $cedula   = (string) $cedula;
+            $days     = [];
+            $workDays = $workDaysByEmployee[$cedula] ?? null;
+            foreach ($assignments[$cedula] as $day => $assignment) {
+                $cal = $assignment['calendar'];
+                if ($cal === null) {
+                    // Sin horario: advertencia, se omite ese día
+                    $this->warnings[] = "Día {$this->dateLabel($day)}: puesto '{$assignment['position']}' sin horario asignado — se omite.";
+                    continue;
+                }
+                $days[$day] = [
+                    'type'             => 'shift',
+                    'calendar_id'      => $cal->id,
+                    'work_position_id' => $assignment['position_id'],
+                ];
             }
-            foreach ($absences[$cedula] ?? [] as $day => $type) {
-                $days[$day] = ['type' => $type];
-            }
-            $this->plan[$cedula] = ['employee' => $this->employeesByCedula->get($cedula), 'days' => $days];
+            $employee = $this->employeesByCedula->get($cedula);
+            if (!$employee) continue;
+            $this->plan[$cedula] = ['employee' => $employee, 'days' => $days, 'work_days' => $workDays];
         }
+    }
+
+    /**
+     * Resuelve un calendario del área a partir de una cadena "HH:MM-HH:MM".
+     * Si no existe lo crea en la BD.
+     */
+    private function resolveCalendarByHorario(string $horario, $areaCalendars, int $excelRow): ?calendars
+    {
+        if (!preg_match('/^(\d{1,2}:\d{2})-(\d{1,2}:\d{2})$/', trim($horario), $m)) {
+            $this->warnings[] = "Fila {$excelRow}: horario '{$horario}' no reconocido (formato esperado HH:MM-HH:MM).";
+            return null;
+        }
+        $start = sprintf('%02d:%02d', ...explode(':', $m[1]));
+        $end   = sprintf('%02d:%02d', ...explode(':', $m[2]));
+
+        $found = $areaCalendars->first(fn ($c) =>
+            substr($c->hora_entrada, 0, 5) === $start && substr($c->hora_salida, 0, 5) === $end
+        );
+        if ($found) return $found;
+
+        // Crear el calendario si no existe
+        $shiftType = $end <= $start ? 'N' : 'D';
+        $cal = calendars::create([
+            'area_id'      => $this->areaId,
+            'hora_entrada' => $start,
+            'hora_salida'  => $end,
+            'shift_type'   => $shiftType,
+            'is_custom'    => false,
+        ]);
+        $areaCalendars->push($cal);
+        $this->calendarsCreated++;
+        return $cal;
     }
 
     /** Acepta el texto de la lista "Nombre (cédula)" o solo la cédula. */
@@ -483,8 +600,9 @@ class AreaScheduleTemplateImport implements ToCollection, WithMultipleSheets{
         $programationsController->withAreaLock($this->areaId, function () use ($programationsController , $calendarsController , $absenceController ){
         DB::transaction(function () use ($programationsController, $calendarsController, $absenceController){
             foreach ($this->plan as $entry) {
+                $workDays = $entry['work_days'] ?? null;
                 foreach($this->groupConsecutiveDays($entry['days']) as $group){
-                    $this->applyGroup($entry['employee'], $group, $programationsController, $calendarsController, $absenceController);
+                    $this->applyGroup($entry['employee'], $group, $programationsController, $calendarsController, $absenceController, $workDays);
                 }
             }
         });
@@ -525,7 +643,7 @@ class AreaScheduleTemplateImport implements ToCollection, WithMultipleSheets{
         }
         return true;
     }
-    private function applyGroup(Employee $employee, array $group , ProgramationsController $programationsController, CalendarsController $calendarsController, EmployeeAbsenceController $absenceController):void
+    private function applyGroup(Employee $employee, array $group, ProgramationsController $programationsController, CalendarsController $calendarsController, EmployeeAbsenceController $absenceController, ?array $workDays = null): void
     {
         $type = $group['parsed']['type'];
         if($type ==='rest'){
@@ -607,7 +725,7 @@ class AreaScheduleTemplateImport implements ToCollection, WithMultipleSheets{
                 'end_date' => $this->dateLabel(end($run)),
                 'status' => 'Borrador',
                 'group_code' => 'plantilla-excel',
-                'work_days' => null,
+                'work_days' => $workDays,
             ]);
             $this->programationsCreated++;
         }

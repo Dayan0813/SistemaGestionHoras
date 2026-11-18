@@ -2,6 +2,9 @@ import '../css/app.css';
 
 import MainLayout from '@/Layouts/MainLayout';
 import { createInertiaApp } from '@inertiajs/react';
+import axios from 'axios';
+
+axios.defaults.headers.common['Accept'] = 'application/json';
 import { resolvePageComponent } from 'laravel-vite-plugin/inertia-helpers';
 import { createRoot } from 'react-dom/client';
 import.meta.glob('./pages/**/*.tsx');

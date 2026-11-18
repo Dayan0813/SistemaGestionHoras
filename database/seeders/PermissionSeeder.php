@@ -56,8 +56,9 @@ class PermissionSeeder extends Seeder
             ],
             'admin_nomina' => [
                 'empleados.ver', 'empleados.crear', 'empleados.editar', 'empleados.eliminar',
-              
                 'consolidados.ver', 'consolidados.generar',
+                'areas.ver',
+                'marcaciones.ver',
             ],
             'aux_th' => [
                 'programaciones.ver',

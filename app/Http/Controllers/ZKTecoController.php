@@ -16,7 +16,7 @@ class ZKTecoController extends Controller
         // Dispositivos activos registrados en la tabla `devices` (antes era una
         // lista de IPs fija en el código: agregar/quitar un dispositivo exigía
         // un despliegue).
-        $devices = Device::where('state', true)->get();
+        $devices = Device::where('State', true)->get();
 
         $output = [];
 

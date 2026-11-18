@@ -70,6 +70,14 @@ const Servicios = ({ currentRouteName }: CurrentProps) => {
                         <p className="text-[#a81c24]">Novedades sobre ausencias </p>
                     </div>
                     </Link>
+                    <Link href={route('reporte-ausencia')}>
+                    <div className="rounded-lg border border-[#a81c24] p-6 text-[#a81c24] shadow-md">
+                        <h3 className="mb-3 flex items-center text-xl font-semibold">
+                            ReporteAusencia<Hourglass className="ml-2" />
+                        </h3>
+                        <p className="text-[#a81c24]">Novedades sobre ausencias </p>
+                    </div>
+                    </Link>
                 </div>
             </div>
         </div>

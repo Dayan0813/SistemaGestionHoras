@@ -6,6 +6,7 @@ import { ChevronLeft, ChevronRight, FileSpreadsheet } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { type ClosedDayExitTimes, DEFAULT_CLOSED_DAY_EXIT_TIMES, isParkClosed, weeksOfMonth } from './programaciones.helpers';
 import { AbsenceBadge, useAreaAbsences } from './useAreaAbsences';
+import { useHolidays } from './useHolidays';
 import { DayTypeBadge, StaffingCount, useOperatingDays } from './useOperatingDays';
 
 /* =========================
@@ -69,6 +70,9 @@ interface Props {
     areaId: number;
     // Contenido extra (ej. un botón de gestión) que se renderiza junto a los selectores de mes/año.
     rightSlot?: React.ReactNode;
+    // Cuando se pasan desde el padre, los controles de mes/año internos se ocultan.
+    externalYear?: number;
+    externalMonth?: number;
 }
 
 // Un empleado trabajando un puesto un día concreto — lo que antes vivía como
@@ -97,14 +101,17 @@ const contractBadgeColor = (name?: string | null) =>
    área no tiene puestos configurados (modo fijo), cae a una fila por empleado.
 ========================= */
 
-export default function AreaScheduleGrid({ areaId, rightSlot }: Props) {
+export default function AreaScheduleGrid({ areaId, rightSlot, externalYear, externalMonth }: Props) {
     // Un coordinador no necesita exportar a Excel su propia área (ya la ve completa en
     // pantalla) — el botón queda solo para los roles que consultan varias áreas.
     const { auth } = usePage().props as { auth?: { user?: { roles?: string[] } | null } };
     const isCoordinator = auth?.user?.roles?.includes('coordinator') ?? false;
 
-    const [year, setYear] = useState(dayjs().year());
-    const [month, setMonth] = useState(dayjs().month() + 1);
+    const [internalYear, setYear] = useState(dayjs().year());
+    const [internalMonth, setMonth] = useState(dayjs().month() + 1);
+    const year = externalYear ?? internalYear;
+    const month = externalMonth ?? internalMonth;
+    const controlled = externalYear !== undefined && externalMonth !== undefined;
     // Semana visible (índice dentro de monthWeeks) de la tabla "Empleados x días" en modo
     // fijo — se resetea a la semana que contiene hoy (o la primera del mes) al cambiar de
     // área/mes/año, igual que ya hace el scroll horizontal más abajo.
@@ -149,6 +156,7 @@ export default function AreaScheduleGrid({ areaId, rightSlot }: Props) {
     // Vacaciones e incapacidades: esos días el turno se quita, así que se muestra la ausencia
     // en vez de dejar la celda en blanco.
     const { absenceFor, absencesOn } = useAreaAbsences(areaId);
+    const holidays = useHolidays(days[0]?.format('YYYY-MM-DD') ?? null, days[days.length - 1]?.format('YYYY-MM-DD') ?? null);
 
     /* =========================
        HELPERS
@@ -169,7 +177,7 @@ export default function AreaScheduleGrid({ areaId, rightSlot }: Props) {
 
     // Lunes/martes de parque cerrado (fuera de temporada alta): mismo criterio que
     // OperatingCalendar::isParkClosed() en el backend y Programaciones.tsx.
-    const isClosedDay = (dayISO: string) => isParkClosed(dayISO, highSeasonRanges, closedDayExitTimes);
+    const isClosedDay = (dayISO: string) => isParkClosed(dayISO, highSeasonRanges, closedDayExitTimes, holidays);
     const isVariableArea = schedulingMode === 'variable';
 
    const coversDate = (p: Programation, dayISO: string) => {
@@ -336,38 +344,42 @@ export default function AreaScheduleGrid({ areaId, rightSlot }: Props) {
     return (
         <div>
             <div className="mb-6 flex flex-wrap items-center gap-4 p-5">
-                <label className="text-xs font-semibold text-gray-500">
-                    Mes
-                    <select
-                        value={month}
-                        onChange={(e) => setMonth(Number(e.target.value))}
-                        className="mt-1 block rounded-md border border-gray-300 bg-white px-3 py-1.5 text-sm text-gray-800"
-                    >
-                        {Array.from({ length: 12 }, (_, i) => (
-                            <option key={i} value={i + 1}>
-                                {dayjs().month(i).format('MMMM')}
-                            </option>
-                        ))}
-                    </select>
-                </label>
+                {!controlled && (
+                    <>
+                        <label className="text-xs font-semibold text-gray-500">
+                            Mes
+                            <select
+                                value={month}
+                                onChange={(e) => setMonth(Number(e.target.value))}
+                                className="mt-1 block rounded-md border border-gray-300 bg-white px-3 py-1.5 text-sm text-gray-800"
+                            >
+                                {Array.from({ length: 12 }, (_, i) => (
+                                    <option key={i} value={i + 1}>
+                                        {dayjs().month(i).format('MMMM')}
+                                    </option>
+                                ))}
+                            </select>
+                        </label>
 
-                <label className="text-xs font-semibold text-gray-500">
-                    Año
-                    <select
-                        value={year}
-                        onChange={(e) => setYear(Number(e.target.value))}
-                        className="mt-1 block rounded-md border border-gray-300 bg-white px-3 py-1.5 text-sm text-gray-800"
-                    >
-                        {[year - 1, year, year + 1].map((y) => (
-                            <option key={y} value={y}>
-                                {y}
-                            </option>
-                        ))}
-                    </select>
-                </label>
+                        <label className="text-xs font-semibold text-gray-500">
+                            Año
+                            <select
+                                value={year}
+                                onChange={(e) => setYear(Number(e.target.value))}
+                                className="mt-1 block rounded-md border border-gray-300 bg-white px-3 py-1.5 text-sm text-gray-800"
+                            >
+                                {[year - 1, year, year + 1].map((y) => (
+                                    <option key={y} value={y}>
+                                        {y}
+                                    </option>
+                                ))}
+                            </select>
+                        </label>
+                    </>
+                )}
 
                 <div className="ml-auto flex items-center gap-2 self-end">
-                    {!isCoordinator && (
+                    {!isCoordinator && !controlled && (
                         <>
                             <select
                                 value={exportWeekStart}

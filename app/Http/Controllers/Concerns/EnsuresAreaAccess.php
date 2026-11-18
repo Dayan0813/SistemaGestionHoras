@@ -8,7 +8,7 @@ trait EnsuresAreaAccess
     {
         $user = auth()->user();
 
-        if ($user->hasRole('admin')) {
+        if ($user->hasRole('admin') || $user->hasRole('admin_nomina')) {
             return;
         }
 
@@ -46,7 +46,7 @@ trait EnsuresAreaAccess
     {
         $user = auth()->user();
 
-        if ($user->hasRole('aux_admin_th') || $user->hasRole('aux_th')) {
+        if ($user->hasRole('aux_admin_th') || $user->hasRole('aux_th') || $user->hasRole('admin_nomina')) {
             return;
         }
 

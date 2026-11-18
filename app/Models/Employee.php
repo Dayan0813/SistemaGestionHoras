@@ -14,6 +14,7 @@ class Employee extends Model
     protected $fillable = [
         'uid',
         'userid',
+        'zk_uid',
         'name',
         'nombres',
         'apellidos',
