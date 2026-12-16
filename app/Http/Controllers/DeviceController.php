@@ -11,8 +11,12 @@ class DeviceController extends Controller
     public function index()
     {
         $devices = Device::orderBy('name')->get();
+
         return Inertia::render('Devices/index', [
             'devices' => $devices,
+            // Avisa si los huelleros activos no pueden compartir huellas.
+            // Se calcula con lo ya guardado, sin consultar los equipos.
+            'compatibilidad' => Device::diagnosticoCompatibilidad(),
             'currentRouteName' => 'devices',
         ]);
     }

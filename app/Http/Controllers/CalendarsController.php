@@ -99,6 +99,15 @@ class CalendarsController extends Controller
         return null;
     }
 
+    /** Todos los turnos de todas las áreas (para el panel global de administración). */
+    public function all()
+    {
+        $calendars = calendars::orderBy('area_id')->orderBy('hora_entrada')
+            ->get(['id', 'area_id', 'hora_entrada', 'hora_salida', 'shift_type', 'is_custom', 'created_for_employee_uid']);
+
+        return response()->json($calendars);
+    }
+
     public function byArea($areaId)
     {
         $this->ensureAreaAcces($areaId);

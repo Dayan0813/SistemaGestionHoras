@@ -12,8 +12,12 @@ return new class extends Migration {
         // todavía, ver EmployeeAbsenceController::storeReservation()) las deja nulas hasta
         // que se confirman. El proyecto no tiene doctrine/dbal instalado, así que se usa SQL
         // crudo en vez de ->nullable()->change().
-        DB::statement('ALTER TABLE employee_absences MODIFY start_date DATE NULL');
-        DB::statement('ALTER TABLE employee_absences MODIFY end_date DATE NULL');
+        // Sólo MySQL entiende ALTER ... MODIFY. En SQLite (pruebas) las
+        // columnas se crean ya nulas, así que no hace falta relajarlas.
+        if (DB::getDriverName() === 'mysql') {
+            DB::statement('ALTER TABLE employee_absences MODIFY start_date DATE NULL');
+            DB::statement('ALTER TABLE employee_absences MODIFY end_date DATE NULL');
+        }
 
         Schema::table('employee_absences', function (Blueprint $table) {
             // 'YYYY-MM' del mes reservado para esta tanda de vacaciones, antes de definir
@@ -28,7 +32,9 @@ return new class extends Migration {
             $table->dropColumn(['planned_month']);
         });
 
-        DB::statement('ALTER TABLE employee_absences MODIFY start_date DATE NOT NULL');
-        DB::statement('ALTER TABLE employee_absences MODIFY end_date DATE NOT NULL');
+        if (DB::getDriverName() === 'mysql') {
+            DB::statement('ALTER TABLE employee_absences MODIFY start_date DATE NOT NULL');
+            DB::statement('ALTER TABLE employee_absences MODIFY end_date DATE NOT NULL');
+        }
     }
 };

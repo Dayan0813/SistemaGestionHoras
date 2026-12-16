@@ -583,7 +583,14 @@ class AreaScheduleExport implements FromArray, WithTitle, WithEvents
      */
     private function buildAbsenceGrid(array $days): array
     {
-        $typeLabels = ['vacaciones' => 'Vacaciones', 'incapacidad' => 'Incapacidad'];
+        $typeLabels = [
+            'vacaciones'          => 'Vacaciones',
+            'incapacidad'         => 'Incapacidad',
+            'capacitacion'        => 'Capacitación',
+            'licencia_maternidad' => 'Licencia de maternidad',
+            'licencia_paternidad' => 'Licencia de paternidad',
+            'enfermedad'          => 'Enfermedad',
+        ];
 
         $absences = EmployeeAbsence::where('area_id', $this->areaId)
             ->where('status', 'Activa')

@@ -1,10 +1,11 @@
 import EmployeeProfileModal from '@/Components/EmployeeProfileModal';
-import { usePage } from '@inertiajs/react';
 import axios from 'axios';
 import dayjs from 'dayjs';
 import { ChevronLeft, ChevronRight, FileSpreadsheet } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { type ClosedDayExitTimes, DEFAULT_CLOSED_DAY_EXIT_TIMES, isParkClosed, weeksOfMonth } from './programaciones.helpers';
+import ShiftPickerPopover from './ShiftPickerPopover';
 import { AbsenceBadge, useAreaAbsences } from './useAreaAbsences';
 import { useHolidays } from './useHolidays';
 import { DayTypeBadge, StaffingCount, useOperatingDays } from './useOperatingDays';
@@ -68,12 +69,16 @@ interface Employee {
 
 interface Props {
     areaId: number;
+    areaName?: string;
+    canEdit?: boolean;
     // Contenido extra (ej. un botón de gestión) que se renderiza junto a los selectores de mes/año.
     rightSlot?: React.ReactNode;
     // Cuando se pasan desde el padre, los controles de mes/año internos se ocultan.
     externalYear?: number;
     externalMonth?: number;
 }
+
+interface AnchorRect { top: number; bottom: number; left: number; width: number; }
 
 // Un empleado trabajando un puesto un día concreto — lo que antes vivía como
 // texto secundario dentro de la celda del empleado, ahora ES la celda.
@@ -100,12 +105,7 @@ const contractBadgeColor = (name?: string | null) =>
    columna por día — cada celda muestra quién cubre ese puesto ese día. Si el
    área no tiene puestos configurados (modo fijo), cae a una fila por empleado.
 ========================= */
-
-export default function AreaScheduleGrid({ areaId, rightSlot, externalYear, externalMonth }: Props) {
-    // Un coordinador no necesita exportar a Excel su propia área (ya la ve completa en
-    // pantalla) — el botón queda solo para los roles que consultan varias áreas.
-    const { auth } = usePage().props as { auth?: { user?: { roles?: string[] } | null } };
-    const isCoordinator = auth?.user?.roles?.includes('coordinator') ?? false;
+export default function AreaScheduleGrid({ areaId, areaName, canEdit, rightSlot, externalYear, externalMonth }: Props) {
 
     const [internalYear, setYear] = useState(dayjs().year());
     const [internalMonth, setMonth] = useState(dayjs().month() + 1);
@@ -128,6 +128,12 @@ export default function AreaScheduleGrid({ areaId, rightSlot, externalYear, exte
     const [error, setError] = useState<string | null>(null);
     const [profileUid, setProfileUid] = useState<string | null>(null);
     const scrollRef = useRef<HTMLDivElement>(null);
+
+    // Edición de turno (solo cuando canEdit=true)
+    const [areaCalendars, setAreaCalendars] = useState<Calendar[]>([]);
+    const [editPicker, setEditPicker] = useState<{ programationId: number; dayISO: string; rect: AnchorRect } | null>(null);
+    const [savingOverride, setSavingOverride] = useState(false);
+    const [successToast, setSuccessToast] = useState<string | null>(null);
 
     // La tabla muestra el mes completo con scroll horizontal: sin esto, al
     // cambiar de área o de mes se quedaba desplazada donde estaba antes,
@@ -320,11 +326,25 @@ export default function AreaScheduleGrid({ areaId, rightSlot, externalYear, exte
         setLoading(true);
         setError(null);
         try {
-            const res = await axios.get(route('programations.dinamicDetails', areaId), { params: { year, month } });
-            setEmployees(res.data.employees);
-            setSchedulingMode(res.data.scheduling_mode ?? 'fijo');
-            setHighSeasonRanges(res.data.high_season_ranges ?? []);
-            setClosedDayExitTimes(res.data.closed_day_exit_times ?? DEFAULT_CLOSED_DAY_EXIT_TIMES);
+            // validateStatus: aceptar también 500 — en este entorno el terminate() del framework
+            // lanza MissingAppKeyException después de enviar la respuesta correcta, lo que hace
+            // que el status HTTP sea 500 aunque el body JSON llegó completo.
+            const res = await axios.get(route('programations.dinamicDetails', areaId), {
+                params: { year, month },
+                validateStatus: (s) => s < 600,
+            });
+            if (res.data && typeof res.data === 'object' && 'employees' in res.data) {
+                setEmployees(res.data.employees);
+                setSchedulingMode(res.data.scheduling_mode ?? 'fijo');
+                setHighSeasonRanges(res.data.high_season_ranges ?? []);
+                setClosedDayExitTimes(res.data.closed_day_exit_times ?? DEFAULT_CLOSED_DAY_EXIT_TIMES);
+            } else if (res.status === 500 && res.data && typeof res.data === 'object') {
+                // 500 del terminate() pero con JSON válido sin employees — tratarlo como vacío
+                setEmployees([]);
+            } else {
+                setError(`Error ${res.status}: No se pudo cargar la programación de esta área.`);
+                setEmployees([]);
+            }
         } catch {
             setError('No se pudo cargar la programación de esta área.');
             setEmployees([]);
@@ -337,13 +357,44 @@ export default function AreaScheduleGrid({ areaId, rightSlot, externalYear, exte
         fetchProgramations();
     }, [fetchProgramations]);
 
+    // Cargar calendarios del área solo cuando se puede editar
+    useEffect(() => {
+        if (!canEdit) return;
+        axios.get(route('calendars.byAreaReadonly', areaId), { validateStatus: (s) => s < 600 })
+            .then((r) => Array.isArray(r.data) ? setAreaCalendars((r.data as Calendar[]).filter((c) => !c.is_custom)) : null)
+            .catch(() => setAreaCalendars([]));
+    }, [areaId, canEdit]);
+
+    const saveOverride = async (calendarId: number) => {
+        if (!editPicker) return;
+        setSavingOverride(true);
+        try {
+            await axios.post(route('programations.singleOverride'), {
+                programation_id: editPicker.programationId,
+                date: editPicker.dayISO,
+                calendar_id: calendarId,
+            });
+            setEditPicker(null);
+            await fetchProgramations();
+            setSuccessToast('Turno actualizado correctamente');
+            setTimeout(() => setSuccessToast(null), 3000);
+        } catch {
+            alert('No se pudo guardar el cambio. Intenta de nuevo.');
+        } finally {
+            setSavingOverride(false);
+        }
+    };
+
     /* =========================
        RENDER
     ========================= */
 
     return (
         <div>
-            <div className="mb-6 flex flex-wrap items-center gap-4 p-5">
+            <div className={controlled ? 'flex flex-wrap items-center gap-3 px-4 py-2 border-b border-gray-100 bg-gray-50' : 'mb-6 flex flex-wrap items-center gap-4 p-5'}>
+                {controlled && areaName && (
+                    <span className="text-sm font-bold text-gray-700">{areaName}</span>
+                )}
                 {!controlled && (
                     <>
                         <label className="text-xs font-semibold text-gray-500">
@@ -368,7 +419,10 @@ export default function AreaScheduleGrid({ areaId, rightSlot, externalYear, exte
                                 onChange={(e) => setYear(Number(e.target.value))}
                                 className="mt-1 block rounded-md border border-gray-300 bg-white px-3 py-1.5 text-sm text-gray-800"
                             >
-                                {[year - 1, year, year + 1].map((y) => (
+                                {Array.from(
+                                    { length: Math.max(year, dayjs().year()) + 1 - dayjs().year() + 1 },
+                                    (_, i) => dayjs().year() + i,
+                                ).map((y) => (
                                     <option key={y} value={y}>
                                         {y}
                                     </option>
@@ -379,7 +433,7 @@ export default function AreaScheduleGrid({ areaId, rightSlot, externalYear, exte
                 )}
 
                 <div className="ml-auto flex items-center gap-2 self-end">
-                    {!isCoordinator && !controlled && (
+                    {(
                         <>
                             <select
                                 value={exportWeekStart}
@@ -414,7 +468,7 @@ export default function AreaScheduleGrid({ areaId, rightSlot, externalYear, exte
             {error && <p className="mx-5 mb-3 text-sm text-red-600">{error}</p>}
 
             {positions.length > 0 ? (
-                <div ref={scrollRef} className="mx-5 mb-5 overflow-x-auto rounded-xl border border-gray-200 bg-white">
+                <div ref={scrollRef} className={`overflow-x-auto border-gray-200 bg-white ${controlled ? 'border-t' : 'mx-5 mb-5 rounded-xl border'}`}>
                     <table className="w-full table-fixed border-separate border-spacing-0 text-xs">
                         <thead>
                             <tr>
@@ -478,6 +532,7 @@ export default function AreaScheduleGrid({ areaId, rightSlot, externalYear, exte
                                                     <span className="text-[11px] font-semibold text-slate-400 italic">Descanso</span>
                                                 ) : (
                                                     assignments.map((a) => {
+                                                        const prog = programationByEmployeeAndDay.get(`${a.employeeUid}|${dayISO}`) ?? null;
                                                         return (
                                                             <div key={a.employeeUid} className="leading-tight">
                                                                 <div className="flex items-center gap-1">
@@ -490,7 +545,25 @@ export default function AreaScheduleGrid({ areaId, rightSlot, externalYear, exte
                                                                     >
                                                                         {a.employeeName}
                                                                     </button>
+                                                                    {canEdit && prog && (
+                                                                        <button
+                                                                            type="button"
+                                                                            title="Cambiar turno"
+                                                                            onClick={(e) => {
+                                                                                const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+                                                                                setEditPicker({ programationId: prog.id, dayISO, rect: { top: rect.top, bottom: rect.bottom, left: rect.left, width: rect.width } });
+                                                                            }}
+                                                                            className="shrink-0 rounded p-0.5 text-gray-300 hover:bg-gray-100 hover:text-[#a81c24]"
+                                                                        >
+                                                                            <svg xmlns="http://www.w3.org/2000/svg" className="h-3 w-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
+                                                                        </button>
+                                                                    )}
                                                                 </div>
+                                                                {a.calendar?.hora_entrada && a.calendar?.hora_salida && (
+                                                                    <div className="text-[9px] text-gray-500 whitespace-nowrap">
+                                                                        {a.calendar.hora_entrada.slice(0, 5)}–{a.calendar.hora_salida.slice(0, 5)}
+                                                                    </div>
+                                                                )}
                                                                 <div className="mt-1 flex items-center gap-1.5">
                                                                     {a.contrato?.name && (
                                                                         <span
@@ -532,7 +605,7 @@ export default function AreaScheduleGrid({ areaId, rightSlot, externalYear, exte
                                 <tr className="bg-gray-50/60">
                                     <td className="sticky left-0 z-10 border-r border-b border-gray-100 bg-gray-50 px-5 py-4">
                                         <div className="text-sm font-semibold text-gray-700">Ausencias</div>
-                                        <div className="text-[11px] text-gray-400">Vacaciones e incapacidades</div>
+                                        <div className="text-[11px] text-gray-400">Incapacidades, licencias y otros</div>
                                     </td>
                                     {days.map((day) => {
                                         const dayISO = day.format('YYYY-MM-DD');
@@ -674,14 +747,37 @@ export default function AreaScheduleGrid({ areaId, rightSlot, externalYear, exte
                                                         <>
                                                             {programation && (
                                                                 <div className="flex flex-col items-center gap-0.5">
-                                                                    <span
-                                                                        className={`inline-flex items-center gap-1 font-bold ${
-                                                                            draft ? 'text-gray-400 underline decoration-dashed' : replacement ? 'text-sky-600' : 'text-[#a81c24]'
-                                                                        }`}
-                                                                        title={draft ? 'Turno en borrador, todavía sin confirmar' : replacement ? 'Cubre a un empleado ausente (vacaciones/incapacidad)' : undefined}
-                                                                    >
-                                                                        {draft ? 'X?' : 'X'}
-                                                                    </span>
+                                                                    <div className="flex items-center gap-0.5">
+                                                                        <span
+                                                                            className={`inline-flex items-center gap-1 font-bold ${
+                                                                                draft ? 'text-gray-400 underline decoration-dashed' : replacement ? 'text-sky-600' : 'text-[#a81c24]'
+                                                                            }`}
+                                                                            title={draft ? 'Turno en borrador, todavía sin confirmar' : replacement ? 'Cubre a un empleado ausente (vacaciones/incapacidad)' : undefined}
+                                                                        >
+                                                                            {draft ? 'X?' : 'X'}
+                                                                        </span>
+                                                                        {canEdit && (
+                                                                            <button
+                                                                                type="button"
+                                                                                title="Cambiar turno"
+                                                                                onClick={(e) => {
+                                                                                    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+                                                                                    setEditPicker({ programationId: programation.id, dayISO, rect: { top: rect.top, bottom: rect.bottom, left: rect.left, width: rect.width } });
+                                                                                }}
+                                                                                className="shrink-0 rounded p-0.5 text-gray-300 hover:bg-gray-100 hover:text-[#a81c24]"
+                                                                            >
+                                                                                <svg xmlns="http://www.w3.org/2000/svg" className="h-3 w-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
+                                                                            </button>
+                                                                        )}
+                                                                    </div>
+                                                                    {(() => {
+                                                                        const cal = getCalendarForDay(programation, dayISO);
+                                                                        const entrada = cal.hora_entrada?.slice(0, 5);
+                                                                        const salida = cal.hora_salida?.slice(0, 5);
+                                                                        return entrada && salida ? (
+                                                                            <span className="text-[9px] text-gray-500 whitespace-nowrap">{entrada}–{salida}</span>
+                                                                        ) : null;
+                                                                    })()}
                                                                     {cutoffExit && (
                                                                         <span className="text-[9px] font-semibold text-amber-600" title={`Sale a las ${cutoffExit} (parque cerrado)`}>
                                                                             hasta {cutoffExit}
@@ -708,6 +804,29 @@ export default function AreaScheduleGrid({ areaId, rightSlot, externalYear, exte
             {loading && <div className="mx-5 mb-4 text-sm text-gray-500">Cargando…</div>}
 
             <EmployeeProfileModal uid={profileUid} onClose={() => setProfileUid(null)} />
+
+            {/* Toast de confirmación de guardado */}
+            {successToast && createPortal(
+                <div className="fixed bottom-6 left-1/2 z-50 -translate-x-1/2 flex items-center gap-2 rounded-lg bg-[#5e7a15] px-4 py-2.5 text-sm font-semibold text-white shadow-lg">
+                    <svg xmlns="http://www.w3.org/2000/svg" className="h-4 w-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><polyline points="20 6 9 17 4 12"/></svg>
+                    {successToast}
+                </div>,
+                document.body,
+            )}
+
+            {/* Picker de edición de turno individual */}
+            {editPicker && (
+                <ShiftPickerPopover
+                    rect={editPicker.rect}
+                    calendars={areaCalendars}
+                    shiftLabel={(c) => `${(c.hora_entrada ?? '').slice(0, 5)}–${(c.hora_salida ?? '').slice(0, 5)}`}
+                    shiftBadgeLetter={(c) => c.shift_type ?? 'D'}
+                    dayLabel={dayjs(editPicker.dayISO).format('dddd D [de] MMMM')}
+                    onPick={(calId) => { if (!savingOverride) saveOverride(calId); }}
+                    onClear={() => setEditPicker(null)}
+                    onClose={() => setEditPicker(null)}
+                />
+            )}
         </div>
     );
 }

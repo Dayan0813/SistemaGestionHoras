@@ -12,6 +12,7 @@ class area extends Model
 
     protected $fillable = [
         'nombre',
+        'grupo',
         'centro_costo',
         'descripcion',
         'scheduling_mode',

@@ -54,13 +54,15 @@ class HandleInertiaRequests extends Middleware
                         'area_id' => $user->employee?->area_id,
                         'area_name' => $user->employee?->area?->nombre,
                         'area_scheduling_mode' => $user->employee?->area?->scheduling_mode,
+                        'area_grupo' => $user->employee?->area?->grupo,
                         // Áreas asignadas al coordinador (vacío para otros roles).
                         'coordinator_areas' => $user->hasRole('coordinator')
-                            ? $user->coordinatorAreas()->with('area:id,nombre,scheduling_mode')->get()
+                            ? $user->coordinatorAreas()->with('area:id,nombre,scheduling_mode,grupo')->get()
                                 ->map(fn ($ca) => [
                                     'id'              => $ca->area_id,
                                     'nombre'          => $ca->area?->nombre,
                                     'scheduling_mode' => $ca->area?->scheduling_mode,
+                                    'grupo'           => $ca->area?->grupo,
                                 ])->values()->all()
                             : [],
                         // Global para toda la empresa (no por área): días cuyo tipo está marcado

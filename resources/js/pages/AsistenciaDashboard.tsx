@@ -1,5 +1,5 @@
 import MainLayout from '@/Layouts/MainLayout';
-import { usePage } from '@inertiajs/react';
+import { Link, usePage } from '@inertiajs/react';
 import { Activity, AlertTriangle, Clock, TrendingDown, TrendingUp, Users } from 'lucide-react';
 import React from 'react';
 import {
@@ -46,12 +46,17 @@ export default function AsistenciaDashboard() {
     const hasHora  = horaData.some((d) => d.total > 0);
     const hasTipo  = ausenciasPorTipo.length > 0;
 
+    // Fecha de hoy en formato ISO, para enlazar a las marcaciones del día.
+    const hoy = new Date().toLocaleDateString('en-CA');
+
     const cards = [
         {
             label: 'Marcaciones hoy',
             value: fmt(marcacionesHoy),
             icon: <Activity size={20} />,
             sub: 'Total registros del día',
+            // Abre la consulta de marcaciones ya filtrada por el día de hoy.
+            href: `/marcaciones-por-cedula?desde=${hoy}&hasta=${hoy}`,
             trend: 'flat' as const,
             color: 'border-blue-200 bg-blue-50',
             iconColor: 'text-blue-500',
@@ -97,24 +102,46 @@ export default function AsistenciaDashboard() {
 
                 {/* Tarjetas */}
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-                    {cards.map((c) => (
-                        <div key={c.label} className={`rounded-xl border p-4 shadow-sm ${c.color}`}>
-                            <div className="flex items-center justify-between">
-                                <span className="text-[10px] font-semibold uppercase tracking-wide text-gray-500 leading-tight">{c.label}</span>
-                                <span className={c.iconColor}>{c.icon}</span>
+                    {cards.map((c) => {
+                        const contenido = (
+                            <>
+                                <div className="flex items-center justify-between">
+                                    <span className="text-[10px] font-semibold uppercase tracking-wide text-gray-500 leading-tight">{c.label}</span>
+                                    <span className={c.iconColor}>{c.icon}</span>
+                                </div>
+                                <div className="mt-3">
+                                    <span className="text-2xl font-bold text-gray-800">{c.value}</span>
+                                </div>
+                                <div className={`mt-1 flex items-center gap-1 text-xs font-medium ${
+                                    c.trend === 'up' ? 'text-[#95c020]' : c.trend === 'down' ? 'text-[#a81c24]' : 'text-gray-400'
+                                }`}>
+                                    {c.trend === 'up'   && <TrendingUp size={11} />}
+                                    {c.trend === 'down' && <TrendingDown size={11} />}
+                                    {c.sub}
+                                </div>
+                            </>
+                        );
+
+                        const clases = `block rounded-xl border p-4 shadow-sm ${c.color}`;
+
+                        // Sólo las tarjetas con destino se vuelven enlace; el
+                        // resto siguen siendo un bloque sin interacción, para no
+                        // sugerir un clic que no lleva a ninguna parte.
+                        return c.href ? (
+                            <Link
+                                key={c.label}
+                                href={c.href}
+                                title={`Ver ${c.label.toLowerCase()}`}
+                                className={`${clases} transition hover:-translate-y-0.5 hover:shadow-md focus:outline-none focus-visible:ring-2 focus-visible:ring-[#a81c24] focus-visible:ring-offset-2`}
+                            >
+                                {contenido}
+                            </Link>
+                        ) : (
+                            <div key={c.label} className={clases}>
+                                {contenido}
                             </div>
-                            <div className="mt-3">
-                                <span className="text-2xl font-bold text-gray-800">{c.value}</span>
-                            </div>
-                            <div className={`mt-1 flex items-center gap-1 text-xs font-medium ${
-                                c.trend === 'up' ? 'text-[#95c020]' : c.trend === 'down' ? 'text-[#a81c24]' : 'text-gray-400'
-                            }`}>
-                                {c.trend === 'up'   && <TrendingUp size={11} />}
-                                {c.trend === 'down' && <TrendingDown size={11} />}
-                                {c.sub}
-                            </div>
-                        </div>
-                    ))}
+                        );
+                    })}
                 </div>
 
                 {/* Fila 2: Tendencia + Histograma por hora */}

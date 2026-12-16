@@ -14,6 +14,7 @@ export type StaffingIssue =
 interface Props {
     issues: StaffingIssue[];
     onClose?: () => void;
+    warningOnly?: boolean;
 }
 
 const shortDate = (iso: string) => toDate(iso).toLocaleDateString('es-CO', { day: 'numeric', month: 'short' }).replace('.', '');
@@ -47,7 +48,7 @@ function EmployeeHeader({ label, badge, badgeClass, right }: { label: string; ba
 
 // Panel de "no se guardó" agrupado por empleado: los fijos con una barra de horas por semana
 // (programadas vs. mínimo) y los temporales con los días en que no había ningún fijo faltando.
-export default function StaffingIssuesPanel({ issues, onClose }: Props) {
+export default function StaffingIssuesPanel({ issues, onClose, warningOnly }: Props) {
     const { fijos, temporales, shortDays, closedDays } = useMemo(() => {
         const fijos = new Map<string, Extract<StaffingIssue, { kind: 'fijo_hours' }>[]>();
         const temporales = new Map<string, string[]>();
@@ -92,8 +93,14 @@ export default function StaffingIssuesPanel({ issues, onClose }: Props) {
                     <AlertTriangle className="h-5 w-5 text-[#a81c24]" />
                 </span>
                 <div className="min-w-0 flex-1">
-                    <h3 className="text-sm font-bold text-[#a81c24]">No se guardó la programación</h3>
-                    <p className="mt-0.5 text-xs text-gray-600">{summary}. Corrige y vuelve a subirla; no se creó nada.</p>
+                    <h3 className="text-sm font-bold text-[#a81c24]">
+                        {warningOnly ? 'Programación guardada con advertencias' : 'No se guardó la programación'}
+                    </h3>
+                    <p className="mt-0.5 text-xs text-gray-600">
+                        {warningOnly
+                            ? `${summary}. La programación se guardó; revisa si es intencional.`
+                            : `${summary}. Corrige y vuelve a subirla; no se creó nada.`}
+                    </p>
                 </div>
                 {onClose && (
                     <button onClick={onClose} className="rounded-md p-1 text-gray-400 hover:bg-white hover:text-gray-600" title="Cerrar">

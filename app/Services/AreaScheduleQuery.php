@@ -30,22 +30,43 @@ class AreaScheduleQuery
     public static function forRange(int $areaId, string $rangeStart, string $rangeEnd, array $extraAreaIds = []): Collection
     {
         $areaIds = array_unique(array_merge([$areaId], $extraAreaIds));
-        return Employee::query()
-            ->whereIn('area_id', $areaIds)
-            ->whereHas('programations', function ($q) use ($rangeStart, $rangeEnd) {
-                $q->where(function ($query) use ($rangeStart, $rangeEnd) {
-                    $query->whereBetween('start_date', [$rangeStart, $rangeEnd])
-                        ->orWhereBetween('end_date', [$rangeStart, $rangeEnd])
-                        ->orWhere(function ($q) use ($rangeStart, $rangeEnd) {
-                            $q->where('start_date', '<=', $rangeEnd)
-                                ->where('end_date', '>=', $rangeStart);
-                        });
+        $overlaps = function ($query) use ($rangeStart, $rangeEnd) {
+            $query->whereBetween('start_date', [$rangeStart, $rangeEnd])
+                ->orWhereBetween('end_date', [$rangeStart, $rangeEnd])
+                ->orWhere(function ($q) use ($rangeStart, $rangeEnd) {
+                    $q->where('start_date', '<=', $rangeEnd)
+                        ->where('end_date', '>=', $rangeStart);
                 });
+        };
+
+        return Employee::query()
+            // Personal de estas áreas, MÁS quien sea de otra área pero tenga turnos aquí en el
+            // período (al programar se puede asignar personal de otras áreas del usuario).
+            ->where(function ($q) use ($areaIds, $overlaps) {
+                $q->whereIn('area_id', $areaIds)
+                    ->orWhereHas('programations', function ($p) use ($areaIds, $overlaps) {
+                        $p->whereIn('area_id', $areaIds)
+                            ->where('status', '!=', 'Cancelado')
+                            ->where($overlaps);
+                    });
+            })
+            ->whereHas('programations', function ($q) use ($rangeStart, $rangeEnd) {
+                $q->where('status', '!=', 'Cancelado')
+                    ->where(function ($query) use ($rangeStart, $rangeEnd) {
+                        $query->whereBetween('start_date', [$rangeStart, $rangeEnd])
+                            ->orWhereBetween('end_date', [$rangeStart, $rangeEnd])
+                            ->orWhere(function ($q) use ($rangeStart, $rangeEnd) {
+                                $q->where('start_date', '<=', $rangeEnd)
+                                    ->where('end_date', '>=', $rangeStart);
+                            });
+                    });
             })
             ->with([
                 'contrato:id,name',
-                'programations' => function ($q) use ($rangeStart, $rangeEnd) {
-                    $q->where(function ($query) use ($rangeStart, $rangeEnd) {
+                'programations' => function ($q) use ($areaIds, $rangeStart, $rangeEnd) {
+                    $q->whereIn('area_id', $areaIds)
+                        ->where('status', '!=', 'Cancelado')
+                        ->where(function ($query) use ($rangeStart, $rangeEnd) {
                         $query->whereBetween('start_date', [$rangeStart, $rangeEnd])
                             ->orWhereBetween('end_date', [$rangeStart, $rangeEnd])
                             ->orWhere(function ($q) use ($rangeStart, $rangeEnd) {

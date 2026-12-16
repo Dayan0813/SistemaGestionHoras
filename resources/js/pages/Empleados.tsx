@@ -3,9 +3,9 @@ import CreateEmployeeModal from '@/Components/CreateEmployeeModal';
 import EditEmployeeModal from '@/Components/EditarEmpleado';
 import EmployeeHoursModal from '@/Components/EmployeeHoursModal';
 import MainLayout from '@/Layouts/MainLayout';
-import { router, usePage } from '@inertiajs/react';
+import { Link, router, usePage } from '@inertiajs/react';
 import axios from 'axios';
-import { ChevronDown, Clock, Fingerprint, Funnel, Loader2, Pencil, Plus, Trash2, UserRound } from 'lucide-react';
+import { CalendarCheck, ChevronDown, Clock, Copy, Fingerprint, Funnel, Loader2, Pencil, Plus, Trash2, UserRound } from 'lucide-react';
 import React, { useState } from 'react';
 
 interface CurrentProps {
@@ -17,6 +17,7 @@ const Empleados = ({ currentRouteName }: CurrentProps) => {
     const { employees, stats, filters, areas, contrato, cargo, auth } = usePage().props as any;
     const canCreate = auth?.user?.permissions?.includes('empleados.crear') ?? false;
     const canEdit = auth?.user?.permissions?.includes('empleados.editar') ?? false;
+    const canViewProgram = auth?.user?.permissions?.includes('programaciones.ver') ?? false;
     const [isCreateOpen, setIsCreateOpen] = useState(false);
 
     // =========================
@@ -39,6 +40,34 @@ const Empleados = ({ currentRouteName }: CurrentProps) => {
             setSyncResult({ uid: emp.uid, ok: false, message: msg });
         } finally {
             setSyncingUid(null);
+        }
+    };
+
+    // Copia las huellas ya enroladas de un huellero al resto de dispositivos.
+    const [propagatingUid, setPropagatingUid] = useState<string | null>(null);
+
+    const handlePropagarHuellas = async (emp: any) => {
+        setPropagatingUid(emp.uid);
+        setSyncResult(null);
+        try {
+            const res = await axios.post(route('empleados.propagarHuellas', emp.id));
+            const detalle = (res.data.resultados ?? [])
+                .map((r: any) => `${r.device}: ${r.message}`)
+                .join(' | ');
+            setSyncResult({ uid: emp.uid, ok: res.data.success, message: res.data.message, detail: detalle });
+        } catch (e: any) {
+            const data = e.response?.data;
+            const detalle = (data?.resultados ?? [])
+                .map((r: any) => `${r.device}: ${r.message}`)
+                .join(' | ');
+            setSyncResult({
+                uid: emp.uid,
+                ok: false,
+                message: data?.message ?? 'Error al copiar las huellas',
+                detail: detalle,
+            });
+        } finally {
+            setPropagatingUid(null);
         }
     };
 
@@ -367,6 +396,29 @@ const Empleados = ({ currentRouteName }: CurrentProps) => {
                                                 ? <Loader2 size={16} className="animate-spin" />
                                                 : <Fingerprint size={16} />}
                                         </button>
+                                    )}
+
+                                    {canEdit && (
+                                        <button
+                                            onClick={() => handlePropagarHuellas(emp)}
+                                            disabled={propagatingUid === emp.uid}
+                                            title="Copiar huella a los demás huelleros"
+                                            className="flex items-center rounded border border-amber-600 px-3 py-1 text-sm font-semibold text-amber-600 hover:bg-amber-600 hover:text-white disabled:opacity-50"
+                                        >
+                                            {propagatingUid === emp.uid
+                                                ? <Loader2 size={16} className="animate-spin" />
+                                                : <Copy size={16} />}
+                                        </button>
+                                    )}
+
+                                    {canViewProgram && emp.area_id && (
+                                        <Link
+                                            href={route('programations.details', emp.area_id)}
+                                            title="Ver programación del área"
+                                            className="flex items-center rounded border border-[#95c020] px-3 py-1 text-sm font-semibold text-[#5e7a15] hover:bg-[#95c020] hover:text-white"
+                                        >
+                                            <CalendarCheck size={16} className="mr-1" /> Programación
+                                        </Link>
                                     )}
 
                                     <button

@@ -69,6 +69,8 @@ class AreaScheduleTemplateImport implements ToCollection, WithMultipleSheets{
         private array $shiftCalendarIds = [],
         // Otras áreas que coordina el usuario (para buscar empleados cross-área en modo variable).
         private array $coordinatorAreaIds = [],
+        // Índice de hoja (0-based) a leer — útil al importar plantillas multi-hoja de grupo.
+        private int $sheetIndex = 0,
     ){
         // Si el área tiene puestos activos se procesa como variable, igual que en el Export.
         $hasPositions = \App\Models\WorkPosition::where('area_id', $this->areaId)->where('active', true)->exists();
@@ -99,10 +101,10 @@ class AreaScheduleTemplateImport implements ToCollection, WithMultipleSheets{
             $this->setDates($range[0], $range[1]);
         }
     }
-    /** Solo se lee la hoja de la plantilla; la hoja oculta con la lista de empleados se ignora. */
+    /** Solo se lee la hoja indicada (por defecto la primera); las demás se ignoran. */
     public function sheets(): array
     {
-        return [0 => $this];
+        return [$this->sheetIndex => $this];
     }
 
     public function hasErrors():bool

@@ -3,11 +3,13 @@
 namespace App\Http\Controllers;
 
 use App\Models\area;
+use App\Models\CompanySetting;
 use App\Models\DayType;
 use App\Models\DayTypeStaffing;
 use App\Models\OperatingDay;
 use App\Models\WorkPosition;
 use App\Services\OperatingCalendar;
+use App\Services\WeeklyStaffingValidator;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -23,17 +25,33 @@ use Inertia\Inertia;
  */
 class OperatingCalendarController extends Controller
 {
-    public function index()
+    public function index(Request $request)
     {
+        $user = $request->user();
+        // Los coordinadores solo consultan: ven el calendario y el personal mínimo de sus áreas.
+        $readOnly = ! $user->hasRole('admin') && ! $user->hasRole('aux_th');
+        $areaIds = $readOnly ? $user->coordinatorAreaIds() : null;
+
         return Inertia::render('OperatingCalendar', [
             'currentRouteName' => 'servicios',
+            'readOnly' => $readOnly,
             'dayTypes' => DayType::orderBy('sort_order')->orderBy('name')->get(['id', 'name', 'color', 'sort_order', 'is_high_season']),
-            'areas' => area::orderBy('nombre')->get(['id', 'nombre']),
-            'staffing' => DayTypeStaffing::get(['area_id', 'day_type_id', 'work_position_id', 'min_staff']),
+            'areas' => area::when($areaIds !== null, fn ($q) => $q->whereIn('id', $areaIds))
+                ->orderBy('nombre')->get(['id', 'nombre']),
+            'staffing' => DayTypeStaffing::when($areaIds !== null, fn ($q) => $q->whereIn('area_id', $areaIds))
+                ->get(['area_id', 'day_type_id', 'work_position_id', 'min_staff']),
             'positionsByArea' => WorkPosition::where('active', true)
+                ->when($areaIds !== null, fn ($q) => $q->whereIn('area_id', $areaIds))
                 ->orderBy('attraction')->orderBy('name')
                 ->get(['id', 'area_id', 'attraction', 'name']),
             'closedDayExitTimes' => OperatingCalendar::closedDayExitTimes(),
+            'workHourSettings' => [
+                'min_weekly_hours'         => WeeklyStaffingValidator::minWeeklyHours(),
+                'absence_day_hours'        => WeeklyStaffingValidator::absenceDayHours(),
+                'night_hour_start'         => CompanySetting::getInt('night_hour_start', 19),
+                'night_hour_end'           => CompanySetting::getInt('night_hour_end', 6),
+                'extra_night_buffer_start' => CompanySetting::getInt('extra_night_buffer_start', 3),
+            ],
         ]);
     }
 
@@ -172,6 +190,27 @@ class OperatingCalendarController extends Controller
                 }
             }
         });
+
+        return back();
+    }
+
+    /**
+     * Guarda las variables de jornada laboral: horas mínimas semanales, horas de ausencia,
+     * inicio/fin de jornada nocturna y buffer de extras nocturnas.
+     */
+    public function saveWorkHourSettings(Request $request)
+    {
+        $validated = $request->validate([
+            'min_weekly_hours'         => 'required|numeric|min:1|max:168',
+            'absence_day_hours'        => 'required|numeric|min:0|max:24',
+            'night_hour_start'         => 'required|integer|min:0|max:23',
+            'night_hour_end'           => 'required|integer|min:0|max:23',
+            'extra_night_buffer_start' => 'required|integer|min:0|max:23',
+        ]);
+
+        foreach ($validated as $key => $value) {
+            CompanySetting::set($key, $value);
+        }
 
         return back();
     }

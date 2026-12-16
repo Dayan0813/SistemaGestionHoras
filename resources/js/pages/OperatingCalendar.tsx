@@ -2,7 +2,7 @@ import ConfirmModal from '@/Components/confirmModal';
 import MainLayout from '@/Layouts/MainLayout';
 import { router } from '@inertiajs/react';
 import axios from 'axios';
-import { CalendarDays, ChevronLeft, ChevronRight, DoorClosed, Eraser, Flame, Pencil, Plus, Save, Trash2, Users } from 'lucide-react';
+import { CalendarDays, ChevronLeft, ChevronRight, Clock, DoorClosed, Eraser, Flame, Pencil, Plus, Save, Trash2, Users } from 'lucide-react';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { colombianHolidayName } from './Programations/colombianHolidays';
 
@@ -24,12 +24,22 @@ interface WorkPosition {
 }
 
 interface Props {
+    // Coordinadores: solo consultan (sin edición) y ven únicamente sus áreas.
+    readOnly?: boolean;
     dayTypes: DayType[];
     areas: { id: number; nombre: string }[];
     staffing: { area_id: number; day_type_id: number; work_position_id: number | null; min_staff: number }[];
     positionsByArea: WorkPosition[];
     // Hora de salida de las áreas fijas los días de parque cerrado (isoWeekday => 'HH:MM').
     closedDayExitTimes: Record<number, string>;
+    // Variables de jornada laboral configurables.
+    workHourSettings: {
+        min_weekly_hours: number;
+        absence_day_hours: number;
+        night_hour_start: number;
+        night_hour_end: number;
+        extra_night_buffer_start: number;
+    };
 }
 
 const WEEKDAYS = ['Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb', 'Dom'];
@@ -41,7 +51,7 @@ const staffingKey = (areaId: number, dayTypeId: number, positionId: number | nul
 // Calendario operativo del parque (solo administrador): tipos de día, el tipo de cada fecha del
 // mes y el personal mínimo por área según el tipo. Lo que se guarda aquí lo exige
 // WeeklyStaffingValidator al subir cualquier programación.
-export default function OperatingCalendar({ dayTypes, areas, staffing, positionsByArea, closedDayExitTimes }: Props) {
+export default function OperatingCalendar({ readOnly = false, dayTypes, areas, staffing, positionsByArea, closedDayExitTimes, workHourSettings }: Props) {
     // ---------------------------------------------------------------- Tipos de día
     const [typeForm, setTypeForm] = useState<{ id: number | null; name: string; color: string; sort_order: number; is_high_season: boolean } | null>(
         null,
@@ -105,7 +115,10 @@ export default function OperatingCalendar({ dayTypes, areas, staffing, positions
         return () => window.removeEventListener('mouseup', stop);
     }, []);
 
-    const paint = (date: string) => setDays((current) => ({ ...current, [date]: brush }));
+    const paint = (date: string) => {
+        if (readOnly) return;
+        setDays((current) => ({ ...current, [date]: brush }));
+    };
 
     const changeMonth = (delta: number) => {
         if (isDirty && !window.confirm('Hay cambios sin guardar en este mes. ¿Salir sin guardarlos?')) return;
@@ -154,6 +167,25 @@ export default function OperatingCalendar({ dayTypes, areas, staffing, positions
         }
         return counts;
     }, [days, year, month, daysInMonth]);
+
+    // ---------------------------------------------------------------- Variables de jornada laboral
+    const [whs, setWhs] = useState({
+        min_weekly_hours: workHourSettings.min_weekly_hours,
+        absence_day_hours: workHourSettings.absence_day_hours,
+        night_hour_start: workHourSettings.night_hour_start,
+        night_hour_end: workHourSettings.night_hour_end,
+        extra_night_buffer_start: workHourSettings.extra_night_buffer_start,
+    });
+    const [savingWhs, setSavingWhs] = useState(false);
+
+    const saveWorkHourSettings = () => {
+        setSavingWhs(true);
+        router.put(route('operatingCalendar.saveWorkHourSettings'), whs, {
+            preserveScroll: true,
+            onSuccess: () => setNotice('Variables de jornada guardadas.'),
+            onFinish: () => setSavingWhs(false),
+        });
+    };
 
     // ---------------------------------------------------------------- Parque cerrado
     const [exitMonday, setExitMonday] = useState(closedDayExitTimes[1] ?? '13:00');
@@ -290,11 +322,18 @@ export default function OperatingCalendar({ dayTypes, areas, staffing, positions
         <div className="mx-auto max-w-6xl space-y-8 px-6 py-10">
             <header>
                 <h1 className="text-2xl font-semibold text-[#a81c24]">Calendario operativo</h1>
+                {readOnly ? (
+                    <p className="mt-1 max-w-3xl text-sm text-gray-600">
+                        Consulta qué tipo de día es cada fecha y cuántas personas necesita como mínimo cada una de tus áreas. Los días de{' '}
+                        <span className="font-semibold text-orange-700">temporada alta</span> están marcados con <Flame size={12} className="inline text-orange-600" />.
+                    </p>
+                ) : (
                 <p className="mt-1 max-w-3xl text-sm text-gray-600">
                     Define qué tipo de día es cada fecha (por ejemplo A, B, C) y cuántas personas necesita cada área en cada tipo. Al subir una
                     programación, los días que queden por debajo del mínimo se bloquean. Los tipos marcados como{' '}
                     <span className="font-semibold text-orange-700">temporada alta</span> definen la temporada alta de toda la empresa.
                 </p>
+                )}
             </header>
 
             {notice && (
@@ -302,7 +341,7 @@ export default function OperatingCalendar({ dayTypes, areas, staffing, positions
             )}
 
             {/* ---------------------------------------------------- Tipos de día */}
-            <section className="rounded-2xl border border-gray-200 bg-white p-6 shadow-sm">
+            {!readOnly && (<section className="rounded-2xl border border-gray-200 bg-white p-6 shadow-sm">
                 <div className="mb-4 flex items-center justify-between gap-3">
                     <h2 className="text-lg font-semibold text-gray-900">Tipos de día</h2>
                     <button
@@ -407,7 +446,84 @@ export default function OperatingCalendar({ dayTypes, areas, staffing, positions
                         {Object.values(typeErrors).length > 0 && <p className="w-full text-xs text-[#a81c24]">{Object.values(typeErrors).join(' ')}</p>}
                     </form>
                 )}
-            </section>
+            </section>)}
+
+            {/* ---------------------------------------------------- Variables de jornada */}
+            {!readOnly && (<section className="rounded-2xl border border-gray-200 bg-white p-6 shadow-sm">
+                <h2 className="flex items-center gap-2 text-lg font-semibold text-gray-900">
+                    <Clock size={18} className="text-[#a81c24]" /> Variables de jornada laboral
+                </h2>
+                <p className="mt-1 mb-4 max-w-3xl text-xs text-gray-500">
+                    Parámetros que controlan cómo se calculan las horas: mínimo semanal, horas de ausencia y el rango horario nocturno. Cambiarlos
+                    afecta la validación de programaciones y la consolidación de horas.
+                </p>
+                <div className="flex flex-wrap items-end gap-6">
+                    <label className="text-xs font-semibold text-gray-500">
+                        Horas mínimas semanales (fijos)
+                        <input
+                            type="number"
+                            min={1}
+                            max={168}
+                            step={0.5}
+                            value={whs.min_weekly_hours}
+                            onChange={(e) => setWhs((p) => ({ ...p, min_weekly_hours: Number(e.target.value) }))}
+                            className="mt-1 block w-24 rounded-md border border-gray-300 px-3 py-1.5 text-sm text-gray-800"
+                        />
+                    </label>
+                    <label className="text-xs font-semibold text-gray-500">
+                        Horas por día de ausencia (VAC/INC)
+                        <input
+                            type="number"
+                            min={0}
+                            max={24}
+                            step={0.5}
+                            value={whs.absence_day_hours}
+                            onChange={(e) => setWhs((p) => ({ ...p, absence_day_hours: Number(e.target.value) }))}
+                            className="mt-1 block w-24 rounded-md border border-gray-300 px-3 py-1.5 text-sm text-gray-800"
+                        />
+                    </label>
+                    <label className="text-xs font-semibold text-gray-500">
+                        Inicio jornada nocturna (hora)
+                        <input
+                            type="number"
+                            min={0}
+                            max={23}
+                            value={whs.night_hour_start}
+                            onChange={(e) => setWhs((p) => ({ ...p, night_hour_start: Number(e.target.value) }))}
+                            className="mt-1 block w-20 rounded-md border border-gray-300 px-3 py-1.5 text-sm text-gray-800"
+                        />
+                    </label>
+                    <label className="text-xs font-semibold text-gray-500">
+                        Fin jornada nocturna (hora)
+                        <input
+                            type="number"
+                            min={0}
+                            max={23}
+                            value={whs.night_hour_end}
+                            onChange={(e) => setWhs((p) => ({ ...p, night_hour_end: Number(e.target.value) }))}
+                            className="mt-1 block w-20 rounded-md border border-gray-300 px-3 py-1.5 text-sm text-gray-800"
+                        />
+                    </label>
+                    <label className="text-xs font-semibold text-gray-500">
+                        Inicio extras nocturnas (hora)
+                        <input
+                            type="number"
+                            min={0}
+                            max={23}
+                            value={whs.extra_night_buffer_start}
+                            onChange={(e) => setWhs((p) => ({ ...p, extra_night_buffer_start: Number(e.target.value) }))}
+                            className="mt-1 block w-20 rounded-md border border-gray-300 px-3 py-1.5 text-sm text-gray-800"
+                        />
+                    </label>
+                    <button
+                        onClick={saveWorkHourSettings}
+                        disabled={savingWhs}
+                        className="flex items-center gap-1.5 rounded-md bg-[#a81c24] px-4 py-2 text-xs font-bold text-white disabled:opacity-40"
+                    >
+                        <Save size={14} /> {savingWhs ? 'Guardando…' : 'Guardar variables'}
+                    </button>
+                </div>
+            </section>)}
 
             {/* ---------------------------------------------------- Parque cerrado */}
             <section className="rounded-2xl border border-gray-200 bg-white p-6 shadow-sm">
@@ -419,6 +535,12 @@ export default function OperatingCalendar({ dayTypes, areas, staffing, positions
                     <Flame size={11} className="inline text-orange-600" /> temporada alta). Esos días las áreas de jornada fija salen a la hora
                     indicada abajo y las áreas variables (Operaciones) descansan: no se les puede programar turno.
                 </p>
+                {readOnly ? (
+                    <div className="flex flex-wrap gap-6 text-sm text-gray-700">
+                        <span>Salida los lunes: <strong>{exitMonday || '—'}</strong></span>
+                        <span>Salida los martes: <strong>{exitTuesday || '—'}</strong></span>
+                    </div>
+                ) : (
                 <div className="flex flex-wrap items-end gap-4">
                     <label className="text-xs font-semibold text-gray-500">
                         Salida los lunes
@@ -446,6 +568,7 @@ export default function OperatingCalendar({ dayTypes, areas, staffing, positions
                         <Save size={14} /> {savingExitTimes ? 'Guardando…' : 'Guardar horas'}
                     </button>
                 </div>
+                )}
             </section>
 
             {/* ---------------------------------------------------- Calendario del mes */}
@@ -469,6 +592,21 @@ export default function OperatingCalendar({ dayTypes, areas, staffing, positions
                     <p className="text-sm text-gray-500">Crea al menos un tipo de día para poder pintar el calendario.</p>
                 ) : (
                     <>
+                        {readOnly ? (
+                            <div className="mb-4 flex flex-wrap items-center gap-2">
+                                {dayTypes.map((type) => (
+                                    <span
+                                        key={type.id}
+                                        className="flex items-center gap-1 rounded-md px-3 py-1 text-sm font-bold text-white"
+                                        style={{ backgroundColor: type.color }}
+                                    >
+                                        {type.name}
+                                        {type.is_high_season && <Flame size={12} aria-label="Temporada alta" />}
+                                        <span className="ml-0.5 text-[11px] font-medium opacity-90">({monthCounts.get(type.id) ?? 0})</span>
+                                    </span>
+                                ))}
+                            </div>
+                        ) : (<>
                         <div className="mb-4 flex flex-wrap items-center gap-2">
                             <span className="text-xs font-semibold text-gray-500">Pintar con:</span>
                             {dayTypes.map((type) => (
@@ -498,6 +636,7 @@ export default function OperatingCalendar({ dayTypes, areas, staffing, positions
                         </div>
 
                         <p className="mb-3 text-xs text-gray-500">Haz clic en un día o arrastra sobre varios para asignarles el tipo seleccionado.</p>
+                        </>)}
 
                         <div className="grid grid-cols-7 gap-1.5 select-none" onMouseLeave={() => setPainting(false)}>
                             {WEEKDAYS.map((weekday) => (
@@ -523,7 +662,7 @@ export default function OperatingCalendar({ dayTypes, areas, staffing, positions
                                         }}
                                         onMouseEnter={() => painting && paint(date)}
                                         title={holiday ?? undefined}
-                                        className={`relative flex h-20 cursor-pointer flex-col justify-between rounded-lg border p-2 transition ${
+                                        className={`relative flex h-20 ${readOnly ? 'cursor-default' : 'cursor-pointer'} flex-col justify-between rounded-lg border p-2 transition ${
                                             type ? 'border-transparent text-white' : 'border-dashed border-gray-300 text-gray-500 hover:bg-gray-50'
                                         }`}
                                         style={type ? { backgroundColor: type.color } : undefined}
@@ -544,6 +683,7 @@ export default function OperatingCalendar({ dayTypes, areas, staffing, positions
                             })}
                         </div>
 
+                        {!readOnly && (
                         <div className="mt-4 flex items-center justify-end gap-3">
                             {isDirty && <span className="text-xs font-semibold text-[#a81c24]">Hay cambios sin guardar</span>}
                             <button
@@ -561,6 +701,7 @@ export default function OperatingCalendar({ dayTypes, areas, staffing, positions
                                 <Save size={14} /> {savingMonth ? 'Guardando…' : 'Guardar mes'}
                             </button>
                         </div>
+                        )}
                     </>
                 )}
             </section>
@@ -576,7 +717,7 @@ export default function OperatingCalendar({ dayTypes, areas, staffing, positions
                         onClick={() => setShowStaffing((v) => !v)}
                         className={`rounded-md border px-3 py-1.5 text-xs font-semibold transition-colors ${showStaffing ? 'border-[#a81c24] bg-[#fdf0f0] text-[#a81c24]' : 'border-gray-300 bg-white text-gray-500 hover:border-gray-400 hover:text-gray-700'}`}
                     >
-                        {showStaffing ? 'Ocultar' : 'Ver / editar'}
+                        {showStaffing ? 'Ocultar' : readOnly ? 'Ver' : 'Ver / editar'}
                     </button>
                 </div>
                 <p className="mt-1 mb-4 text-xs text-gray-500">
@@ -584,13 +725,17 @@ export default function OperatingCalendar({ dayTypes, areas, staffing, positions
                 </p>
 
                 {!showStaffing ? (
-                    <p className="text-sm text-gray-400 italic">Haz clic en "Ver / editar" para consultar o modificar los mínimos.</p>
+                    <p className="text-sm text-gray-400 italic">
+                        {readOnly ? 'Haz clic en "Ver" para consultar los mínimos de tus áreas.' : 'Haz clic en "Ver / editar" para consultar o modificar los mínimos.'}
+                    </p>
+                ) : readOnly && areas.every((a) => excludedAreaIds.has(a.id)) ? (
+                    <p className="text-sm text-gray-500">Tus áreas no tienen personal mínimo configurado.</p>
                 ) : dayTypes.length === 0 ? (
                     <p className="text-sm text-gray-500">Crea los tipos de día primero.</p>
                 ) : (
                     <>
                         {/* Áreas excluidas: chips compactos — clic hace scroll a su tarjeta para reincluirla */}
-                        {[...excludedAreaIds].length > 0 && (
+                        {!readOnly && [...excludedAreaIds].length > 0 && (
                             <div className="mb-4 flex flex-wrap gap-2">
                                 <span className="self-center text-xs font-semibold text-gray-400">Sin mínimo:</span>
                                 {areas.filter((a) => excludedAreaIds.has(a.id)).map((a) => (
@@ -616,9 +761,9 @@ export default function OperatingCalendar({ dayTypes, areas, staffing, positions
                                         <div key={area.id} ref={(el) => { areaCardRefs.current[area.id] = el; }} className="rounded-xl border border-gray-200 bg-white overflow-hidden">
                                             <div className="bg-gray-50 px-4 py-2.5 border-b border-gray-200 flex items-center justify-between gap-2">
                                                 <p className="text-sm font-semibold text-gray-800">{area.nombre}</p>
-                                                <button type="button" onClick={() => setConfirmExcludeArea({ id: area.id, nombre: area.nombre })} title="Quitar esta área de la dotación mínima" className="flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-semibold text-gray-400 hover:bg-red-50 hover:text-[#a81c24]">
+                                                {!readOnly && <button type="button" onClick={() => setConfirmExcludeArea({ id: area.id, nombre: area.nombre })} title="Quitar esta área de la dotación mínima" className="flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-semibold text-gray-400 hover:bg-red-50 hover:text-[#a81c24]">
                                                     <Trash2 size={12} /> Excluir
-                                                </button>
+                                                </button>}
                                             </div>
                                             <div className="overflow-x-auto">
                                                 <table className="w-full text-sm">
@@ -641,14 +786,16 @@ export default function OperatingCalendar({ dayTypes, areas, staffing, positions
                                                                 const key = staffingKey(area.id, type.id, null);
                                                                 return (
                                                                     <td key={type.id} className="px-3 py-2 text-center">
-                                                                        <input
+                                                                        {readOnly ? (
+                                                                            <span className="text-sm font-semibold text-gray-800">{staffingValues[key] || '—'}</span>
+                                                                        ) : <input
                                                                             type="number"
                                                                             min={0}
                                                                             value={staffingValues[key] ?? ''}
                                                                             onChange={(e) => setStaffingValues((cur) => ({ ...cur, [key]: e.target.value }))}
                                                                             placeholder="—"
                                                                             className="w-16 rounded-md border border-gray-300 px-2 py-1 text-center text-sm text-gray-800 focus:border-[#a81c24] focus:outline-none"
-                                                                        />
+                                                                        />}
                                                                     </td>
                                                                 );
                                                             })}
@@ -666,9 +813,9 @@ export default function OperatingCalendar({ dayTypes, areas, staffing, positions
                                     <div key={area.id} ref={(el) => { areaCardRefs.current[area.id] = el; }} className="rounded-xl border border-gray-200 bg-white overflow-hidden">
                                         <div className="bg-gray-50 px-4 py-2.5 border-b border-gray-200 flex items-center justify-between gap-2">
                                             <p className="text-sm font-semibold text-gray-800">{area.nombre}</p>
-                                            <button type="button" onClick={() => setConfirmExcludeArea({ id: area.id, nombre: area.nombre })} title="Quitar esta área de la dotación mínima" className="flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-semibold text-gray-400 hover:bg-red-50 hover:text-[#a81c24]">
+                                            {!readOnly && <button type="button" onClick={() => setConfirmExcludeArea({ id: area.id, nombre: area.nombre })} title="Quitar esta área de la dotación mínima" className="flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-semibold text-gray-400 hover:bg-red-50 hover:text-[#a81c24]">
                                                 <Trash2 size={12} /> Excluir
-                                            </button>
+                                            </button>}
                                         </div>
                                         <div className="overflow-x-auto">
                                             <table className="w-full text-sm">
@@ -699,14 +846,16 @@ export default function OperatingCalendar({ dayTypes, areas, staffing, positions
                                                                         const key = staffingKey(area.id, type.id, pos.id);
                                                                         return (
                                                                             <td key={type.id} className="px-3 py-2 text-center">
-                                                                                <input
+                                                                                {readOnly ? (
+                                                                                    <span className="text-sm font-semibold text-gray-800">{staffingValues[key] || '—'}</span>
+                                                                                ) : <input
                                                                                     type="number"
                                                                                     min={0}
                                                                                     value={staffingValues[key] ?? ''}
                                                                                     onChange={(e) => setStaffingValues((cur) => ({ ...cur, [key]: e.target.value }))}
                                                                                     placeholder="—"
                                                                                     className="w-16 rounded-md border border-gray-300 px-2 py-1 text-center text-sm text-gray-800 focus:border-[#a81c24] focus:outline-none"
-                                                                                />
+                                                                                />}
                                                                             </td>
                                                                         );
                                                                     })}
@@ -721,7 +870,7 @@ export default function OperatingCalendar({ dayTypes, areas, staffing, positions
                                 );
                             })}
                         </div>
-                        <div className="mt-4 flex justify-end">
+                        {!readOnly && <div className="mt-4 flex justify-end">
                             <button
                                 onClick={saveStaffing}
                                 disabled={savingStaffing}
@@ -729,7 +878,7 @@ export default function OperatingCalendar({ dayTypes, areas, staffing, positions
                             >
                                 <Save size={14} /> {savingStaffing ? 'Guardando…' : 'Guardar personal mínimo'}
                             </button>
-                        </div>
+                        </div>}
                     </>
                 )}
             </section>
@@ -770,4 +919,4 @@ export default function OperatingCalendar({ dayTypes, areas, staffing, positions
     );
 }
 
-OperatingCalendar.layout = (page: React.ReactNode) => <MainLayout RouteNavbar="servicios">{page}</MainLayout>;
+OperatingCalendar.layout = (page: React.ReactNode) => <MainLayout RouteNavbar="operatingCalendar">{page}</MainLayout>;

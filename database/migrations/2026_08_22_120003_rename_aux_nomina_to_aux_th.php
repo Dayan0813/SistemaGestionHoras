@@ -7,7 +7,10 @@ return new class extends Migration
 {
     public function up(): void
     {
-        DB::statement("ALTER TABLE user_roles MODIFY role ENUM('admin', 'coordinator', 'aux_admin_th', 'admin_nomina', 'aux_nomina', 'aux_th') NOT NULL");
+        // Ampliar el ENUM sólo aplica en MySQL; SQLite guarda el rol como texto.
+        if (DB::getDriverName() === 'mysql') {
+            DB::statement("ALTER TABLE user_roles MODIFY role ENUM('admin', 'coordinator', 'aux_admin_th', 'admin_nomina', 'aux_nomina', 'aux_th') NOT NULL");
+        }
 
         DB::table('user_roles')
             ->where('role', 'aux_nomina')
@@ -28,6 +31,8 @@ return new class extends Migration
             ->where('role', 'aux_th')
             ->update(['role' => 'aux_nomina']);
 
-        DB::statement("ALTER TABLE user_roles MODIFY role ENUM('admin', 'coordinator', 'aux_admin_th', 'admin_nomina', 'aux_nomina') NOT NULL");
+        if (DB::getDriverName() === 'mysql') {
+            DB::statement("ALTER TABLE user_roles MODIFY role ENUM('admin', 'coordinator', 'aux_admin_th', 'admin_nomina', 'aux_nomina') NOT NULL");
+        }
     }
 };

@@ -8,6 +8,8 @@ use App\Models\User;
 use Illuminate\Support\Facades\Route;
 use Inertia\Inertia;
 use App\Http\Controllers\DeviceController;
+use App\Http\Controllers\DownloadScheduleController;
+use App\Http\Controllers\MarcacionesEmpleadoController;
 use App\Http\Controllers\EmployeeAbsenceController;
 use App\Http\Controllers\EmployeeCatalogsController;
 use App\Http\Controllers\EmployeeController;
@@ -110,8 +112,9 @@ Route::middleware('auth')->get('/', function () {
     $user = auth()->user();
     $isAdmin       = $user->hasRole('admin');
     $isAdminNomina = $user->hasRole('admin_nomina');
+    $isAuxTh       = $user->hasRole('aux_th') || $user->hasRole('aux_admin_th');
 
-    if (!$isAdmin && !$isAdminNomina) {
+    if (!$isAdmin && !$isAdminNomina && !$isAuxTh) {
         return redirect()->route('dashboard');
     }
 
@@ -211,6 +214,7 @@ Route::middleware('auth')->get('/', function () {
     return Inertia::render('Inicio', [
         'currentRouteName' => 'inicio',
         'isAdminNomina'    => $isAdminNomina,
+        'isAuxTh'          => $isAuxTh,
         // Admin: gráficas de asistencia
         'trendData'        => $trendData,
         'areaData'         => $areaData,
@@ -228,10 +232,15 @@ Route::middleware(['auth', 'role:admin'])->group(function () {
     Route::get('/Servicios', function () {
         return Inertia::render('Servicios', ['currentRouteName' => 'servicios']);
     })->name('servicios');
+});
 
-    // Calendario operativo: tipos de día (AA, A, B, C...), tipo de cada fecha y personal
-    // mínimo por área según el tipo.
-    Route::get('/calendario-operativo', [OperatingCalendarController::class, 'index'])->name('operatingCalendar.index');
+// Calendario operativo: consulta para admin, aux_th y coordinadores (estos solo lectura).
+Route::middleware(['auth', 'role:admin,aux_th,coordinator'])
+    ->get('/calendario-operativo', [OperatingCalendarController::class, 'index'])
+    ->name('operatingCalendar.index');
+
+// Calendario operativo: edición solo para admin y aux_th.
+Route::middleware(['auth', 'role:admin,aux_th'])->group(function () {
     Route::post('/calendario-operativo/tipos', [OperatingCalendarController::class, 'storeType'])->name('operatingCalendar.storeType');
     Route::put('/calendario-operativo/tipos/{dayType}', [OperatingCalendarController::class, 'updateType'])->name('operatingCalendar.updateType');
     Route::delete('/calendario-operativo/tipos/{dayType}', [OperatingCalendarController::class, 'destroyType'])->name('operatingCalendar.destroyType');
@@ -239,6 +248,8 @@ Route::middleware(['auth', 'role:admin'])->group(function () {
     Route::put('/calendario-operativo/personal', [OperatingCalendarController::class, 'saveStaffing'])->name('operatingCalendar.saveStaffing');
     // Hora de salida de las áreas fijas los días de parque cerrado (lunes/martes fuera de temporada alta).
     Route::put('/calendario-operativo/parque-cerrado', [OperatingCalendarController::class, 'saveClosedDayExitTimes'])->name('operatingCalendar.saveClosedDayExitTimes');
+    // Variables de jornada laboral: horas semanales, horas de ausencia, horas nocturnas.
+    Route::put('/calendario-operativo/jornada', [OperatingCalendarController::class, 'saveWorkHourSettings'])->name('operatingCalendar.saveWorkHourSettings');
 });
 
 // Lectura del calendario operativo para las pantallas de programación (tipo de cada día).
@@ -262,9 +273,11 @@ Route::middleware(['auth', 'permission:areas.gestionar'])->group(function () {
     // Áreas (crear / editar)
 
     Route::post('/areas', [AreaController::class, 'store'])->name('areas.store');
-    Route::put('/areas/{area}', [AreaController::class, 'update'])->name('areas.update');
     Route::put('/areas-config/vacation-reminder-months', [AreaController::class, 'updateVacationReminderMonths'])->name('areas.updateVacationReminderMonths');
 });
+
+// areas.update accesible también para admin_nomina (el controlador valida internamente)
+Route::middleware(['auth'])->put('/areas/{area}', [AreaController::class, 'update'])->name('areas.update');
 
 // Antes no llevaban 'auth' en absoluto: cualquiera, sin sesión, podía golpear
 // estas URLs y disparar la creación/actualización de empleados y marcaciones
@@ -296,27 +309,26 @@ Route::middleware(['auth', 'permission:marcaciones.sincronizar'])->group(functio
 
 Route::middleware(['auth', 'permission:programaciones.ver'])->group(function () {
 
-    // Festivos colombianos por rango de fechas (tabla holidays, ver HolidaySeeder) — el
-    // asistente de Programaciones y el plan de vacaciones los consultan para marcar días no
-    // hábiles. Antes solo era accesible para admin; cualquiera con acceso a programaciones
-    // puede necesitarlos (coordinadores incluidos).
-    Route::get('/holidays/range', [HolidayController::class, 'byRange'])->name('holidays.range');
-
-    // Programaciones vista principal
+    // Programaciones vista principal (Diseño A · Matriz masiva)
     Route::get('/programaciones', function () {
+        $user = auth()->user()->loadMissing('employee');
         $props = ['currentRouteName' => 'programaciones'];
-
-        // aux_admin_th y aux_th además pueden consultar (solo lectura) lo que
-        // subieron los coordinadores de cualquier área, mediante un filtro de
-        // área. aux_th no tiene permiso para crear/editar, así que en el
-        // frontend eso es lo ÚNICO que ve en esta página.
-        $user = auth()->user();
-        if ($user->hasRole('aux_admin_th') || $user->hasRole('aux_th') || $user->hasRole('admin')) {
-            $props['allAreas'] = area::orderBy('nombre')->get(['id', 'nombre']);
+        if ($user->hasRole('aux_admin_th') || $user->hasRole('aux_th') || $user->hasRole('admin') || $user->hasRole('admin_nomina') || $user->hasRole('coordinator')) {
+            $props['allAreas'] = area::orderBy('grupo')->orderBy('nombre')->get(['id', 'nombre', 'grupo']);
         }
-
-        return Inertia::render('Programaciones', $props);
+        return Inertia::render('Programations/TurnosMasivos', $props);
     })->name('programaciones');
+
+    // Vista Turnos Masivos (Diseño A · Matriz masiva)
+    // Misma lógica de props que /programaciones para que todos los roles funcionen.
+    Route::get('/turnos-masivos', function () {
+        $user = auth()->user()->loadMissing('employee');
+        $props = ['currentRouteName' => 'programaciones'];
+        if ($user->hasRole('aux_admin_th') || $user->hasRole('aux_th') || $user->hasRole('admin') || $user->hasRole('admin_nomina') || $user->hasRole('coordinator')) {
+            $props['allAreas'] = \App\Models\area::orderBy('grupo')->orderBy('nombre')->get(['id', 'nombre', 'grupo']);
+        }
+        return \Inertia\Inertia::render('Programations/TurnosMasivos', $props);
+    })->name('turnos.masivos');
 
     //Programaciones por area (Solo la asignada)
     Route::get(
@@ -331,11 +343,7 @@ Route::middleware(['auth', 'permission:programaciones.ver'])->group(function () 
     // Cards de Programations
     Route::get('/programations/getCard', [ProgramationsController::class, 'getCard']);
 
-    // Vista detalle programacion dinamico
-    Route::get(
-        '/Programations/area/{area}/month',
-        [ProgramationsController::class, 'DinamicDetails']
-    )->name('programations.dinamicDetails');
+    // Vista detalle programacion dinamico — movida a grupo auth-only (ver abajo)
 
     // Exportar a Excel la programación de un área/mes
     Route::get(
@@ -348,11 +356,17 @@ Route::middleware(['auth', 'permission:programaciones.ver'])->group(function () 
         '/Programations/export-all',
         [ProgramationsController::class, 'exportAllAreas']
     )->name('programations.exportAllAreas');
-    //Descargar la plantilla Excel en blanco de un area/mes 
+    //Descargar la plantilla Excel en blanco de un area/mes
     Route::get(
         '/Programations/area/{area}/month/template',
         [ProgramationsController::class, 'downloadTemplate']
         )->name('programations.downloadTemplate');
+
+    // Plantilla de grupo (multi-hoja, una por área del grupo)
+    Route::get(
+        '/Programations/grupo/{grupo}/template',
+        [ProgramationsController::class, 'downloadGroupTemplate']
+    )->name('programations.downloadGroupTemplate');
 });
 
 Route::middleware(['auth', 'permission:ausencias.ver'])->group(function () {
@@ -361,7 +375,6 @@ Route::middleware(['auth', 'permission:ausencias.ver'])->group(function () {
         return Inertia::render('ReporteAusencia', ['currentRouteName' => 'reporte-ausencia']);
     })->name('reporte-ausencia');
     Route::get('/ausencias/schedule', [EmployeeAbsenceController::class, 'schedule'])->name('ausencias.schedule');
-    Route::get('/ausencias/active-by-area', [EmployeeAbsenceController::class, 'activeByArea'])->name('ausencias.activeByArea');
 
     // Planificación anual de vacaciones (prioritaria en enero): "empleado fijo" = por su
     // CONTRATO (cualquiera que no sea "temporal"), no por el modo de programación de su área
@@ -468,7 +481,20 @@ Route::middleware(['auth', 'permission:ausencias.crear', 'throttle:300,1'])->gro
     Route::delete('/ausencias/{absence}', [EmployeeAbsenceController::class, 'destroy'])->name('ausencias.destroy');
 });
 
+// Datos de solo lectura accesibles para cualquier usuario autenticado (admin_nomina, aux_th, etc.)
+Route::middleware(['auth'])->group(function () {
+    Route::get('/calendars/area/{areaId}/readonly', [CalendarsController::class, 'byArea'])->name('calendars.byAreaReadonly');
+    // Festivos por rango: necesario para pintar días no hábiles en la vista de programación
+    Route::get('/holidays/range', [HolidayController::class, 'byRange'])->name('holidays.range');
+    // Ausencias activas por área: para mostrar ausentismos en la grilla de programación
+    Route::get('/ausencias/active-by-area', [EmployeeAbsenceController::class, 'activeByArea'])->name('ausencias.activeByArea');
+    // Detalle dinámico de programación por área/mes (accesible para admin_nomina)
+    Route::get('/Programations/area/{area}/month', [ProgramationsController::class, 'DinamicDetails'])->name('programations.dinamicDetails');
+});
+
 Route::middleware(['auth', 'permission:calendarios.gestionar'])->group(function () {
+    // Todos los turnos de todas las áreas (panel global).
+    Route::get('/calendars', [CalendarsController::class, 'all'])->name('calendars.all');
     // Endpoint para obtener calendarios por area
     Route::get('/calendars/area/{areaId}', [CalendarsController::class, 'byArea'])->name('calendars.byArea');
 
@@ -511,24 +537,43 @@ Route::middleware(['auth', 'permission:programaciones.crear', 'throttle:300,1'])
 Route::middleware(['auth','permission:programaciones.crear','throttle:20,1'])->group(function (){
     Route::post(
         '/Programations/area/{area}/month/template',
-        [ProgramationsController::class,'uploadTemplate'] 
+        [ProgramationsController::class,'uploadTemplate']
     )->name('programations.uploadTemplate');
 
-Route::post(
-    '/Programations/area/{area}/template/confirm',
-    [ProgramationsController::class, 'confirmTemplateDraft']
-)->name('programations.confirmTemplateDraft');
+    Route::post(
+        '/Programations/area/{area}/template/confirm',
+        [ProgramationsController::class, 'confirmTemplateDraft']
+    )->name('programations.confirmTemplateDraft');
 
-Route::post(
-    '/Programations/area/{area}/template/discard',
-    [ProgramationsController::class, 'discardTemplateDraft']
-)->name('programations.discardTemplateDraft');
+    Route::post(
+        '/Programations/area/{area}/template/discard',
+        [ProgramationsController::class, 'discardTemplateDraft']
+    )->name('programations.discardTemplateDraft');
 
+    // Plantilla de grupo
+    Route::post(
+        '/Programations/grupo/{grupo}/template',
+        [ProgramationsController::class, 'uploadGroupTemplate']
+    )->name('programations.uploadGroupTemplate');
+
+    Route::post(
+        '/Programations/grupo/{grupo}/template/confirm',
+        [ProgramationsController::class, 'confirmGroupDraft']
+    )->name('programations.confirmGroupDraft');
+
+    Route::post(
+        '/Programations/grupo/{grupo}/template/discard',
+        [ProgramationsController::class, 'discardGroupDraft']
+    )->name('programations.discardGroupDraft');
 });
 Route::middleware(['auth', 'permission:programaciones.editar', 'throttle:300,1'])->group(function () {
     Route::put('/programations/{programation}', [ProgramationsController::class, 'update'])->name('programations.update');
     Route::post('/programations/bulk-override', [ProgramationsController::class, 'bulkOverride'])->name('programations.bulkOverride');
 });
+
+// Edición puntual de un turno: accesible a admin_nomina y aux_th además del rol con permiso de editar.
+// El controlador valida el acceso al área con ensureAreaAcces().
+Route::middleware(['auth', 'throttle:300,1'])->post('/programations/single-override', [ProgramationsController::class, 'singleOverride'])->name('programations.singleOverride');
 
 Route::middleware(['auth', 'permission:programaciones.ver'])->group(function () {
     Route::get('/cambios-turno', [ShiftSwapController::class, 'index'])->name('shiftSwaps.index');
@@ -559,6 +604,9 @@ Route::middleware(['auth', 'permission:empleados.crear'])->group(function () {
 Route::middleware(['auth', 'permission:empleados.editar'])->group(function () {
     Route::put('/empleados/{employee}', [EmployeeController::class, 'update'])->name('empleados.update');
     Route::post('/empleados/{employee}/sync-huellero', [ZktecoSyncController::class, 'pushEmployee'])->name('empleados.syncHuellero');
+    Route::post('/empleados/{employee}/propagar-huellas', [ZktecoSyncController::class, 'propagateFingerprints'])->name('empleados.propagarHuellas');
+    Route::post('/empleados/sync-huellero-todos', [ZktecoSyncController::class, 'pushAllEmployees'])->name('empleados.syncHuelleroTodos');
+    Route::post('/empleados/propagar-huellas-todos', [ZktecoSyncController::class, 'propagateAllFingerprints'])->name('empleados.propagarHuellasTodos');
 });
 
 Route::middleware(['auth', 'permission:empleados.eliminar'])->group(function () {
@@ -566,8 +614,363 @@ Route::middleware(['auth', 'permission:empleados.eliminar'])->group(function () 
 });
 
 Route::middleware(['auth', 'permission:consolidados.ver'])->group(function () {
+    Route::get('/temporales/consolidado', function () {
+        $year  = request('year',  now()->year);
+        $month = request('month', now()->month);
+
+        $inicio = \Carbon\Carbon::create($year, $month, 1)->startOfDay();
+        $fin    = $inicio->copy()->endOfMonth()->endOfDay();
+
+        $temporales = \App\Models\Employee::where('empresa', '2')
+            ->with('area:id,nombre')
+            ->orderByRaw("CONCAT(nombres, ' ', apellidos)")
+            ->get(['uid', 'nombres', 'apellidos', 'area_id', 'estado'])
+            ->map(fn ($e) => [
+                'uid'    => $e->uid,
+                'nombre' => trim($e->nombres . ' ' . $e->apellidos),
+                'area'   => $e->area?->nombre,
+            ]);
+
+        $uids = $temporales->pluck('uid');
+
+        $marcaciones = \DB::table('marking_logs')
+            ->whereIn('empleado_uid', $uids)
+            ->whereBetween('fecha', [$inicio->format('Y-m-d'), $fin->format('Y-m-d')])
+            ->select('empleado_uid', 'fecha')
+            ->get()
+            ->unique(fn ($m) => $m->empleado_uid . '|' . $m->fecha)
+            ->values();
+
+        return \Inertia\Inertia::render('Temporales/Consolidado', [
+            'currentRouteName' => 'temporales.consolidado',
+            'temporales'       => $temporales,
+            'marcaciones'      => $marcaciones,
+        ]);
+    })->name('temporales.consolidado');
+
+    // Endpoint JSON para peticiones AJAX del componente
+    Route::get('/temporales/consolidado/export', function () {
+        $year  = request('year',  now()->year);
+        $month = request('month', now()->month);
+
+        $inicio = \Carbon\Carbon::create($year, $month, 1)->startOfDay();
+        $fin    = $inicio->copy()->endOfMonth()->endOfDay();
+
+        $temporales = \App\Models\Employee::where('empresa', '2')
+            ->with('area:id,nombre')
+            ->orderByRaw("CONCAT(nombres, ' ', apellidos)")
+            ->get(['uid', 'nombres', 'apellidos', 'area_id'])
+            ->map(fn ($e) => [
+                'uid'    => $e->uid,
+                'nombre' => trim($e->nombres . ' ' . $e->apellidos),
+                'area'   => $e->area?->nombre,
+            ])->toArray();
+
+        $marcaciones = \DB::table('marking_logs')
+            ->whereIn('empleado_uid', collect($temporales)->pluck('uid'))
+            ->whereBetween('fecha', [$inicio->format('Y-m-d'), $fin->format('Y-m-d')])
+            ->select('empleado_uid', 'fecha')
+            ->get()->toArray();
+
+        $nombreMes = ['', 'Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun',
+                      'Jul', 'Ago', 'Sep', 'Oct', 'Nov', 'Dic'][$month];
+        $filename  = "Temporales_{$nombreMes}{$year}.xlsx";
+
+        return \Maatwebsite\Excel\Facades\Excel::download(
+            new \App\Exports\TemporalesConsolidadoExport($year, $month, $temporales, $marcaciones),
+            $filename
+        );
+    })->name('temporales.consolidado.export');
+
+    Route::get('/temporales/consolidado/data', function () {
+        $year  = (int) request('year',  now()->year);
+        $month = (int) request('month', now()->month);
+
+        $inicioStr = sprintf('%04d-%02d-01', $year, $month);
+        $finStr    = \Carbon\Carbon::create($year, $month, 1)->endOfMonth()->format('Y-m-d');
+
+        // ── 1. Temporales ──────────────────────────────────────────────
+        $temporales = \App\Models\Employee::where('empresa', '2')
+            ->with('area:id,nombre')
+            ->orderByRaw("CONCAT(nombres, ' ', apellidos)")
+            ->get(['uid', 'nombres', 'apellidos', 'area_id'])
+            ->map(fn ($e) => [
+                'uid'    => $e->uid,
+                'nombre' => trim($e->nombres . ' ' . $e->apellidos),
+                'area'   => $e->area?->nombre,
+            ]);
+
+        $uids = $temporales->pluck('uid')->all();
+
+        // ── 2. Marcaciones (todas las horas del mes por uid+fecha) ─────
+        $rawMarks = \DB::table('marking_logs')
+            ->whereIn('empleado_uid', $uids)
+            ->whereBetween('fecha', [$inicioStr, $finStr])
+            ->select('empleado_uid', 'fecha', 'hora')
+            ->orderBy('fecha')->orderBy('hora')
+            ->get();
+
+        // Agrupar por uid|fecha → primera hora = entrada, última = salida
+        $marcsPorDia = [];
+        foreach ($rawMarks as $m) {
+            $key = $m->empleado_uid . '|' . $m->fecha;
+            if (!isset($marcsPorDia[$key])) {
+                $marcsPorDia[$key] = ['entrada' => $m->hora, 'salida' => $m->hora];
+            } else {
+                $marcsPorDia[$key]['salida'] = $m->hora;
+            }
+        }
+
+        // ── 3. Programaciones del mes ──────────────────────────────────
+        $programaciones = \DB::table('programations')
+            ->whereIn('employee_uid', $uids)
+            ->where('start_date', '<=', $finStr)
+            ->where('end_date',   '>=', $inicioStr)
+            ->select('id', 'employee_uid', 'start_date', 'end_date', 'calendar_id')
+            ->get();
+
+        // Calendarios usados
+        $calIds = $programaciones->pluck('calendar_id')->filter()->unique()->all();
+        $calendarios = \DB::table('calendars')
+            ->whereIn('id', $calIds)
+            ->get(['id', 'hora_entrada', 'hora_salida'])
+            ->keyBy('id');
+
+        // Overrides por programation_id → date
+        $progIds = $programaciones->pluck('id')->all();
+        $overrides = \DB::table('programation_overrides')
+            ->whereIn('programation_id', $progIds)
+            ->whereBetween('date', [$inicioStr, $finStr])
+            ->select('programation_id', 'date', 'calendar_id')
+            ->get()
+            ->groupBy('programation_id');
+
+        // Construir mapa uid → [fecha => {cal_entrada, cal_salida}] para días programados
+        $progPorUid = [];   // uid => [fecha => [entrada, salida]]
+        foreach ($programaciones as $p) {
+            $uid = $p->employee_uid;
+            $cur = \Carbon\Carbon::parse($p->start_date);
+            $end = \Carbon\Carbon::parse($p->end_date);
+            while ($cur->lte($end)) {
+                $f = $cur->format('Y-m-d');
+                if ($f >= $inicioStr && $f <= $finStr) {
+                    // Buscar override para este día
+                    $override = ($overrides[$p->id] ?? collect())
+                        ->firstWhere('date', $f);
+                    $calId = $override ? $override->calendar_id : $p->calendar_id;
+                    $cal   = $calId ? ($calendarios[$calId] ?? null) : null;
+                    $progPorUid[$uid][$f] = [
+                        'entrada' => $cal ? substr($cal->hora_entrada, 0, 5) : null,
+                        'salida'  => $cal ? substr($cal->hora_salida,  0, 5) : null,
+                    ];
+                }
+                $cur->addDay();
+            }
+        }
+
+        // ── 4. Novedades (incapacidades y vacaciones) ──────────────────
+        $ausencias = \DB::table('employee_absences')
+            ->whereIn('employee_uid', $uids)
+            ->where('start_date', '<=', $finStr)
+            ->where('end_date',   '>=', $inicioStr)
+            ->whereIn('type', ['incapacidad', 'vacaciones', 'permiso'])
+            ->where('status', 'Activa')
+            ->get(['employee_uid', 'type', 'start_date', 'end_date']);
+
+        // Mapa uid => [fecha => tipo_novedad]
+        $novedades = [];
+        foreach ($ausencias as $a) {
+            $cur = \Carbon\Carbon::parse($a->start_date);
+            $end = \Carbon\Carbon::parse($a->end_date);
+            while ($cur->lte($end)) {
+                $f = $cur->format('Y-m-d');
+                if ($f >= $inicioStr && $f <= $finStr) {
+                    // Incapacidad > Vacaciones > Permiso
+                    $existente = $novedades[$a->employee_uid][$f] ?? null;
+                    $prioridad = ['incapacidad' => 3, 'vacaciones' => 2, 'permiso' => 1];
+                    if (!$existente || ($prioridad[$a->type] ?? 0) > ($prioridad[$existente] ?? 0)) {
+                        $novedades[$a->employee_uid][$f] = $a->type;
+                    }
+                }
+                $cur->addDay();
+            }
+        }
+
+        // ── 5. Calcular estado de cada día por temporal ────────────────
+        $minutosAHoras = fn ($min) => round($min / 60, 2);
+
+        $tiempoEntre = function ($h1, $h2) {
+            // Devuelve horas (float) entre dos strings HH:MM, cruzando medianoche si h2 < h1
+            [$hh1, $mm1] = explode(':', substr($h1, 0, 5));
+            [$hh2, $mm2] = explode(':', substr($h2, 0, 5));
+            $mins = ($hh2 * 60 + $mm2) - ($hh1 * 60 + $mm1);
+            if ($mins < 0) $mins += 1440; // cruce de medianoche
+            return round($mins / 60, 2);
+        };
+
+        $diasDelMes = [];
+        $cur = \Carbon\Carbon::parse($inicioStr);
+        $end = \Carbon\Carbon::parse($finStr);
+        while ($cur->lte($end)) { $diasDelMes[] = $cur->format('Y-m-d'); $cur->addDay(); }
+
+        $consolidadoPorUid = [];
+        $alertas = [];
+        $conflictos = [];
+
+        foreach ($temporales as $t) {
+            $uid = $t['uid'];
+            $diasT = [];
+
+            foreach ($diasDelMes as $f) {
+                $marcKey   = "$uid|$f";
+                $tieneMarca = isset($marcsPorDia[$marcKey]);
+                $estaProg   = isset($progPorUid[$uid][$f]);
+                $novedad    = $novedades[$uid][$f] ?? null;
+
+                // Horas trabajadas reales
+                $horasTrabajadas = null;
+                $horasProg = null;
+                $entrada = null;
+                $salida  = null;
+                $incompleto = false;
+
+                if ($tieneMarca) {
+                    $entrada = $marcsPorDia[$marcKey]['entrada'];
+                    $salida  = $marcsPorDia[$marcKey]['salida'];
+                    if ($entrada === $salida) {
+                        // Solo una marcación
+                        $incompleto = true;
+                        $horasTrabajadas = null;
+                    } else {
+                        $horasTrabajadas = $tiempoEntre($entrada, $salida);
+                    }
+                }
+
+                if ($estaProg) {
+                    $pe = $progPorUid[$uid][$f]['entrada'];
+                    $ps = $progPorUid[$uid][$f]['salida'];
+                    if ($pe && $ps) $horasProg = $tiempoEntre($pe, $ps);
+                }
+
+                // Clasificar estado — prioridad: Incapacidad > Vacaciones > Permiso > Descanso > Trabajó
+                if ($novedad === 'incapacidad') {
+                    $estado = 'incapacidad';
+                    if ($tieneMarca) {
+                        $conflictos[] = ['uid' => $uid, 'nombre' => $t['nombre'], 'fecha' => $f, 'detalle' => 'Tiene marcación y está en incapacidad'];
+                    }
+                } elseif ($novedad === 'vacaciones') {
+                    $estado = 'vacaciones';
+                    if ($tieneMarca) {
+                        $conflictos[] = ['uid' => $uid, 'nombre' => $t['nombre'], 'fecha' => $f, 'detalle' => 'Tiene marcación y está en vacaciones'];
+                    }
+                } elseif ($novedad === 'permiso') {
+                    $estado = 'permiso';
+                } elseif (!$estaProg && $tieneMarca) {
+                    $estado = 'sin_programar'; // alerta
+                    $alertas[] = ['uid' => $uid, 'nombre' => $t['nombre'], 'fecha' => $f, 'tipo' => 'Trabajó sin estar programado',
+                                  'entrada' => $entrada, 'salida' => $salida, 'horas' => $horasTrabajadas];
+                } elseif (!$estaProg) {
+                    $estado = 'no_programado';
+                } elseif ($tieneMarca) {
+                    $estado = $incompleto ? 'incompleto' : 'trabajo';
+                } else {
+                    $estado = 'ausente';
+                    $alertas[] = ['uid' => $uid, 'nombre' => $t['nombre'], 'fecha' => $f, 'tipo' => 'Ausente sin justificar',
+                                  'horas_prog' => $horasProg];
+                }
+
+                $diasT[$f] = [
+                    'estado'          => $estado,
+                    'entrada'         => $entrada,
+                    'salida'          => $salida,
+                    'horas_trabajadas'=> $horasTrabajadas,
+                    'horas_prog'      => $horasProg,
+                    'incompleto'      => $incompleto,
+                ];
+            }
+
+            // Totales por temporal
+            $counts = array_count_values(array_column($diasT, 'estado'));
+            $totalHorasTrabajadas = array_sum(array_column(
+                array_filter($diasT, fn ($d) => $d['horas_trabajadas'] !== null),
+                'horas_trabajadas'
+            ));
+            $totalHorasProg = array_sum(array_column(
+                array_filter($diasT, fn ($d) => $d['horas_prog'] !== null && in_array($d['estado'], ['trabajo', 'ausente', 'incompleto'])),
+                'horas_prog'
+            ));
+            $diasLaboralesProg = ($counts['trabajo'] ?? 0) + ($counts['ausente'] ?? 0) + ($counts['incompleto'] ?? 0);
+
+            $consolidadoPorUid[$uid] = [
+                'uid'                  => $uid,
+                'nombre'               => $t['nombre'],
+                'area'                 => $t['area'],
+                'dias'                 => $diasT,
+                'conteos'              => $counts,
+                'total_horas_trabajadas' => round($totalHorasTrabajadas, 2),
+                'total_horas_prog'     => round($totalHorasProg, 2),
+                'dias_laborales_prog'  => $diasLaboralesProg,
+                'cumplimiento_dias'    => $diasLaboralesProg > 0
+                    ? round(($counts['trabajo'] ?? 0) / $diasLaboralesProg * 100, 1) : null,
+                'cumplimiento_horas'   => $totalHorasProg > 0
+                    ? round($totalHorasTrabajadas / $totalHorasProg * 100, 1) : null,
+            ];
+        }
+
+        // ── 6. Resumen diario ──────────────────────────────────────────
+        $ESTADOS = ['trabajo','ausente','incapacidad','vacaciones','permiso','no_programado','sin_programar','incompleto'];
+        $resumenDiario = [];
+        foreach ($diasDelMes as $f) {
+            $fila = ['fecha' => $f];
+            foreach ($ESTADOS as $est) { $fila[$est] = 0; }
+            foreach ($consolidadoPorUid as $item) {
+                $est = $item['dias'][$f]['estado'] ?? null;
+                if ($est) $fila[$est]++;
+            }
+            $resumenDiario[] = $fila;
+        }
+
+        // ── 7. Resumen semanal ─────────────────────────────────────────
+        $semanas = [];
+        foreach ($diasDelMes as $f) {
+            $lunes = \Carbon\Carbon::parse($f)->startOfWeek(\Carbon\Carbon::MONDAY)->format('Y-m-d');
+            if (!isset($semanas[$lunes])) {
+                $dom = \Carbon\Carbon::parse($lunes)->addDays(6)->format('Y-m-d');
+                $semanas[$lunes] = ['lunes' => $lunes, 'domingo' => $dom, 'dias' => []];
+                foreach ($ESTADOS as $est) $semanas[$lunes][$est] = 0;
+                $semanas[$lunes]['horas_trabajadas'] = 0.0;
+                $semanas[$lunes]['horas_prog'] = 0.0;
+            }
+            $semanas[$lunes]['dias'][] = $f;
+            foreach ($consolidadoPorUid as $item) {
+                $dInfo = $item['dias'][$f] ?? null;
+                if (!$dInfo) continue;
+                $semanas[$lunes][$dInfo['estado']]++;
+                if ($dInfo['horas_trabajadas'] !== null) $semanas[$lunes]['horas_trabajadas'] += $dInfo['horas_trabajadas'];
+                if ($dInfo['horas_prog'] !== null && in_array($dInfo['estado'], ['trabajo','ausente','incompleto']))
+                    $semanas[$lunes]['horas_prog'] += $dInfo['horas_prog'];
+            }
+        }
+        foreach ($semanas as &$s) {
+            $s['horas_trabajadas'] = round($s['horas_trabajadas'], 2);
+            $s['horas_prog']       = round($s['horas_prog'], 2);
+            unset($s['dias']);
+        }
+
+        return response()->json([
+            'temporales'      => array_values($consolidadoPorUid),
+            'resumen_diario'  => $resumenDiario,
+            'resumen_semanal' => array_values($semanas),
+            'alertas'         => $alertas,
+            'conflictos'      => $conflictos,
+            'estados'         => $ESTADOS,
+        ]);
+    })->name('temporales.consolidado.data');
+
     Route::prefix('WorkConsolidation')->group(function () {
         Route::get('/consolidations', [WorkConsolidationController::class, 'indexPage'])->name('consolidations.index');
+        Route::get('/control', [WorkConsolidationController::class, 'controlPage'])->name('consolidations.control');
+        Route::get('/live-by-month', [WorkConsolidationController::class, 'liveByMonth'])->name('consolidations.liveByMonth');
         Route::get('/{uid}/semanal', [WorkConsolidationController::class, 'weekly'])->name('consolidations.weekly');
         Route::get('/{uid}/mensual', [WorkConsolidationController::class, 'monthly'])->name('consolidations.monthly');
         Route::get('/{uid}/rango', [WorkConsolidationController::class, 'range'])->name('consolidations.range');
@@ -764,6 +1167,14 @@ Route::middleware(['auth', 'permission:marcaciones.ver'])->group(function () {
     Route::get('/calendario-marcaciones/swaps', [ShiftSwapController::class, 'byEmployee'])
         ->name('calendario.marcaciones.swaps');
 
+    // Consulta de marcaciones por cédula, con el lector y exportación a Excel.
+    Route::get('/marcaciones-por-cedula', [MarcacionesEmpleadoController::class, 'index'])
+        ->name('marcaciones.cedula');
+    Route::get('/marcaciones-por-cedula/buscar', [MarcacionesEmpleadoController::class, 'buscar'])
+        ->name('marcaciones.cedula.buscar');
+    Route::get('/marcaciones-por-cedula/exportar', [MarcacionesEmpleadoController::class, 'exportar'])
+        ->name('marcaciones.cedula.exportar');
+
     Route::get('/alertas', function () {
         return Inertia::render('Alertas', ['currentRouteName' => 'alertas']);
     })->name('alertas');
@@ -775,4 +1186,30 @@ Route::middleware(['auth', 'permission:dispositivos.gestionar'])->group(function
     Route::post('/devices', [DeviceController::class, 'store'])->name('devices.store');
     Route::put('/devices/{device}', [DeviceController::class, 'update'])->name('devices.update');
     Route::delete('/devices/{device}', [DeviceController::class, 'destroy'])->name('devices.destroy');
+
+    // Lee por red el algoritmo de huella de cada equipo y avisa si el parque
+    // mezcla familias incompatibles, antes de intentar propagar.
+    Route::post('/devices/comprobar-hardware', [ZktecoSyncController::class, 'checkHardware'])
+        ->name('devices.comprobarHardware');
+    Route::get('/devices/compatibilidad', [ZktecoSyncController::class, 'compatibility'])
+        ->name('devices.compatibilidad');
+
+    // Repuebla un huellero nuevo o reemplazado con las huellas respaldadas.
+    Route::post('/devices/{device}/restaurar-huellas', [ZktecoSyncController::class, 'restoreFingerprints'])
+        ->name('devices.restaurarHuellas');
+
+    // Horas de descarga programada: sustituyen al intervalo fijo del
+    // planificador por horas concretas que define el usuario.
+    Route::get('/horas-descarga', [DownloadScheduleController::class, 'index'])
+        ->name('horasDescarga.index');
+    Route::post('/horas-descarga', [DownloadScheduleController::class, 'store'])
+        ->name('horasDescarga.store');
+    Route::put('/horas-descarga/{schedule}', [DownloadScheduleController::class, 'update'])
+        ->name('horasDescarga.update');
+    Route::delete('/horas-descarga/{schedule}', [DownloadScheduleController::class, 'destroy'])
+        ->name('horasDescarga.destroy');
+
+    // Descarga manual, aparte del calendario de horas programadas.
+    Route::post('/descarga-manual', [DownloadScheduleController::class, 'ejecutarManual'])
+        ->name('descargaManual.ejecutar');
 });

@@ -32,6 +32,7 @@ import {
 } from './Programations/programaciones.helpers';
 
 import StaffingIssuesPanel, { type StaffingIssue } from './Programations/StaffingIssuesPanel';
+import GlobalCalendarsPanel from './Programations/GlobalCalendarsPanel';
 import WorkPositionsManager from './Programations/WorkPositionsManager';
 import KanbanPositions from './Programations/KanbanPositionsa';
 import PositionScheduleView from './Programations/PositionScheduleView';
@@ -59,6 +60,8 @@ export default function Programaciones() {
     const { auth, allAreas } = usePage().props as any;
     const isAdmin: boolean = auth?.user?.roles?.includes('admin') ?? false;
     const isCoordinator: boolean = auth?.user?.roles?.includes('coordinator') ?? false;
+    const isAuxTh: boolean = auth?.user?.roles?.includes('aux_th') ?? false;
+    const isAuxAdminTh: boolean = auth?.user?.roles?.includes('aux_admin_th') ?? false;
 
     // Áreas asignadas al coordinador desde coordinator_areas (puede ser más de una).
     const coordinatorAreas: { id: number; nombre: string; scheduling_mode: string }[] =
@@ -75,20 +78,31 @@ export default function Programaciones() {
         ? coordinatorAreas.find((a) => a.id === selectedCoordinatorAreaId) ?? coordinatorAreas[0]
         : null;
 
-    const areaId: number | null = isMultiAreaCoordinator
+    // Para aux_th / aux_admin_th sin area_id asignada: selector manual de área para usar plantillas.
+    const [auxSelectedAreaId, setAuxSelectedAreaId] = useState<number | null>(null);
+
+    const baseAreaId: number | null = isMultiAreaCoordinator
         ? (activeCoordinatorArea?.id ?? null)
         : isCoordinator && coordinatorAreas.length === 1
             ? coordinatorAreas[0].id
             : (auth?.user?.area_id ?? null);
+
+    const areaId: number | null = baseAreaId ?? ((isAuxTh || isAuxAdminTh) ? auxSelectedAreaId : null);
+
+    const auxSelectedArea = (isAuxTh || isAuxAdminTh) && auxSelectedAreaId
+        ? (allAreas as { id: number; nombre: string; scheduling_mode?: string }[])?.find((a) => a.id === auxSelectedAreaId)
+        : null;
+
     const areaName: string = isMultiAreaCoordinator
         ? (activeCoordinatorArea?.nombre ?? 'Sin área asignada')
         : isCoordinator && coordinatorAreas.length === 1
             ? (coordinatorAreas[0].nombre ?? 'Sin área asignada')
-            : (auth?.user?.area_name ?? 'Sin área asignada');
+            : auxSelectedArea?.nombre ?? (auth?.user?.area_name ?? 'Sin área asignada');
     const schedulingMode: 'fijo' | 'variable' = isMultiAreaCoordinator
         ? (activeCoordinatorArea?.scheduling_mode === 'variable' ? 'variable' : 'fijo')
         : isCoordinator && coordinatorAreas.length === 1
             ? (coordinatorAreas[0].scheduling_mode === 'variable' ? 'variable' : 'fijo')
+            : auxSelectedArea?.scheduling_mode === 'variable' ? 'variable'
             : (auth?.user?.area_scheduling_mode === 'variable' ? 'variable' : 'fijo');
 
     // aux_th tiene "programaciones.ver" pero no "programaciones.crear": ve
@@ -555,8 +569,12 @@ export default function Programaciones() {
                 })),
             });
             if (res.data.issues?.length) {
+                const blockers = (res.data.issues as import('./Programations/StaffingIssuesPanel').StaffingIssue[]).filter(
+                    (i) => i.kind !== 'fijo_hours',
+                );
                 setStaffingIssues(res.data.issues);
-                return;
+                if (blockers.length > 0) return;
+                // Solo advertencias de horas de fijos: se muestra el panel pero se guarda igual.
             }
         } catch {
             notify('No se pudo validar la programación. Intenta de nuevo.');
@@ -971,6 +989,7 @@ export default function Programaciones() {
                     <p className="mb-1 text-xs font-bold tracking-widest text-[#5e7a15] uppercase">Consulta</p>
                     <h1 className="text-2xl font-semibold text-[#a81c24]">Programaciones</h1>
                 </header>
+                {allAreas && <GlobalCalendarsPanel areas={allAreas as { id: number; nombre: string }[]} />}
                 {otherAreasSection ?? (
                     <p className="text-sm text-gray-500">No hay áreas disponibles para consultar.</p>
                 )}
@@ -1136,9 +1155,26 @@ export default function Programaciones() {
     return (
         <div className="mx-auto max-w-6xl space-y-8 px-6 py-10">
             {otherAreasSection}
+            {allAreas && <GlobalCalendarsPanel areas={allAreas as { id: number; nombre: string }[]} />}
             <header className="flex flex-wrap items-start gap-6">
                 <div className="min-w-0 flex-1">
                     <h1 className="text-2xl font-semibold text-[#a81c24]">Programación por turnos</h1>
+
+                    {(isAuxTh || isAuxAdminTh) && !baseAreaId && allAreas && (
+                        <div className="mt-3 flex items-center gap-2">
+                            <label className="text-xs font-semibold text-gray-500">Área para plantilla:</label>
+                            <select
+                                value={auxSelectedAreaId ?? ''}
+                                onChange={(e) => setAuxSelectedAreaId(e.target.value ? Number(e.target.value) : null)}
+                                className="rounded-md border border-gray-300 px-3 py-1.5 text-sm text-gray-800 focus:border-[#a81c24] focus:ring-2 focus:ring-[#a81c24]/30 focus:outline-none"
+                            >
+                                <option value="">Selecciona un área</option>
+                                {(allAreas as { id: number; nombre: string }[]).map((a) => (
+                                    <option key={a.id} value={a.id}>{a.nombre}</option>
+                                ))}
+                            </select>
+                        </div>
+                    )}
 
                     {areaId && (
                         <div className="mt-4 flex flex-wrap items-center gap-3">
@@ -1336,7 +1372,11 @@ export default function Programaciones() {
 
             {staffingIssues.length > 0 && (
                 <div ref={staffingIssuesRef} className="scroll-mt-6">
-                    <StaffingIssuesPanel issues={staffingIssues} onClose={() => setStaffingIssues([])} />
+                    <StaffingIssuesPanel
+                        issues={staffingIssues}
+                        onClose={() => setStaffingIssues([])}
+                        warningOnly={staffingIssues.every((i) => i.kind === 'fijo_hours')}
+                    />
                 </div>
             )}
 

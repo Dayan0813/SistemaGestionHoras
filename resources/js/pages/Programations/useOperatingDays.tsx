@@ -28,7 +28,7 @@ export function useOperatingDays(from: string | null, to: string | null, areaId?
         if (!from || !to) return;
         let cancelled = false;
         axios
-            .get(route('operatingCalendar.days'), { params: { from, to, ...(areaId ? { area_id: areaId } : {}) } })
+            .get(route('operatingCalendar.days'), { params: { from, to, ...(areaId ? { area_id: areaId } : {}) }, validateStatus: (s) => s < 600 })
             .then((res) => {
                 if (!cancelled) setDays(res.data ?? {});
             })

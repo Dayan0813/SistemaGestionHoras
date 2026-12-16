@@ -7,6 +7,7 @@ use App\Models\cargo as Cargo;
 use App\Models\contrato as Contrato;
 use App\Models\Employee;
 use App\Models\Programations;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Http\Request;
 use Inertia\Inertia;
 
@@ -127,7 +128,6 @@ class EmployeeController extends Controller
         $user = auth()->user()->loadMissing('employee');
 
         $validated = $request->validate([
-            'userid' => 'nullable|string|unique:employees,userid',
             // El nombre completo (name) lo arma el modelo a partir de nombres + apellidos.
             'nombres' => 'required|string|max:255',
             'apellidos' => 'nullable|string|max:255',
@@ -173,15 +173,23 @@ class EmployeeController extends Controller
             $validated['empresa'] = $contrato?->id;
         }
 
-        // El uid es la identidad interna del empleado: la referencian
-        // programaciones, marcaciones y la cuenta de usuario. No se pide en
-        // el formulario, se genera aquí. Si esta persona se enrola más
-        // adelante en el huellero con el mismo "userid", la sincronización
-        // encuentra este mismo registro por userid y lo reutiliza en vez de
-        // crear uno duplicado (el uid del huellero nunca sobreescribe este).
-        do {
-            $uid = 'M' . random_int(100000, 999999);
-        } while (Employee::where('uid', $uid)->exists());
+        /*
+         * El uid es la identidad del empleado: lo referencian programaciones,
+         * marcaciones y la cuenta de usuario, y es además el identificador con el
+         * que la persona marca en el huellero. No se pide en el formulario.
+         *
+         * Tiene que ser NUMÉRICO: el aparato sólo acepta números como
+         * identificador de marcación. Antes se generaba como 'M' + aleatorio, y
+         * esos empleados nunca podían registrar una marcación aunque estuvieran
+         * enrolados. Se toma el siguiente número libre por encima del máximo.
+         */
+        $maxUid = (int) Employee::whereRaw('uid REGEXP "^[0-9]+$"')
+            ->max(DB::raw('CAST(uid AS UNSIGNED)'));
+
+        $uid = (string) max($maxUid + 1, 10000);
+        while (Employee::where('uid', $uid)->exists()) {
+            $uid = (string) ((int) $uid + 1);
+        }
 
         Employee::create([
             ...$validated,
@@ -205,7 +213,6 @@ class EmployeeController extends Controller
         // usuario de acceso lo referencian como llave foránea; cambiarlo dejaría
         // huérfanos esos registros.
         $validated = $request->validate([
-            'userid' => 'nullable|string',
             // El nombre completo (name) lo arma el modelo a partir de nombres + apellidos.
             'nombres' => 'required|string|max:255',
             'apellidos' => 'nullable|string|max:255',

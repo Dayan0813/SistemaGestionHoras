@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use App\Models\area;
+use App\Models\CompanySetting;
 use App\Models\Employee;
 use App\Models\EmployeeAbsence;
 use App\Models\Programations;
@@ -38,9 +39,23 @@ use Carbon\CarbonPeriod;
  */
 class WeeklyStaffingValidator
 {
-    public const MIN_WEEKLY_HOURS = 42;
-    // Jornada de 42h repartida en 6 días: lo que vale un día de VAC/INC para el mínimo semanal.
-    public const ABSENCE_DAY_HOURS = 7;
+    // Valores por defecto; los reales vienen de CompanySetting (claves 'min_weekly_hours' y 'absence_day_hours').
+    public const DEFAULT_MIN_WEEKLY_HOURS = 42;
+    public const DEFAULT_ABSENCE_DAY_HOURS = 7;
+
+    // Mantener las constantes originales como alias para no romper código externo que las use directamente.
+    public const MIN_WEEKLY_HOURS = self::DEFAULT_MIN_WEEKLY_HOURS;
+    public const ABSENCE_DAY_HOURS = self::DEFAULT_ABSENCE_DAY_HOURS;
+
+    public static function minWeeklyHours(): float
+    {
+        return CompanySetting::getFloat('min_weekly_hours', self::DEFAULT_MIN_WEEKLY_HOURS);
+    }
+
+    public static function absenceDayHours(): float
+    {
+        return CompanySetting::getFloat('absence_day_hours', self::DEFAULT_ABSENCE_DAY_HOURS);
+    }
 
     /**
      * @param array<string, array<string, array>> $overlay [uid][Y-m-d] => día nuevo a guardar:
@@ -79,7 +94,7 @@ class WeeklyStaffingValidator
                 return 0.0;
             }
             if ($day['type'] !== 'shift') {
-                return self::ABSENCE_DAY_HOURS;
+                return self::absenceDayHours();
             }
 
             return ShiftHours::forDay($day['hora_entrada'], $day['hora_salida'], Carbon::parse($dateIso), $isFixedArea, $highSeasonRanges);
@@ -88,8 +103,9 @@ class WeeklyStaffingValidator
         $errors = [];
 
         // 1. Mínimo semanal de los fijos.
+        $minWeeklyHours = self::minWeeklyHours();
         foreach (self::weeksInRange($from, $to) as $week) {
-            $required = self::MIN_WEEKLY_HOURS * count($week['dates']) / 7;
+            $required = $minWeeklyHours * count($week['dates']) / 7;
             foreach ($fijos as $fijo) {
                 $total = 0.0;
                 foreach ($week['dates'] as $dateIso) {
@@ -167,10 +183,11 @@ class WeeklyStaffingValidator
                         'employee' => self::employeeLabel($temporal),
                         'date' => $dateIso,
                         'message' => sprintf(
-                            '%s (temporal), día %s: %s; los temporales solo cubren fijos que faltan, completan el mínimo o entran cuando todos los fijos ya tienen sus 42h esa semana.',
+                            '%s (temporal), día %s: %s; los temporales solo cubren fijos que faltan, completan el mínimo o entran cuando todos los fijos ya tienen sus %sh esa semana.',
                             self::employeeLabel($temporal),
                             $dateIso,
                             $reason,
+                            self::formatHours(self::minWeeklyHours()),
                         ),
                     ];
                 }
@@ -286,10 +303,10 @@ class WeeklyStaffingValidator
                         $shiftDays++;
                         $hours += ShiftHours::forDay($day['hora_entrada'], $day['hora_salida'], Carbon::parse($dateIso), $isFixedArea, $highSeasonRanges);
                     } else {
-                        $hours += self::ABSENCE_DAY_HOURS;
+                        $hours += self::absenceDayHours();
                     }
                 }
-                return $shiftDays === 7 || $hours + 0.001 >= self::MIN_WEEKLY_HOURS;
+                return $shiftDays === 7 || $hours + 0.001 >= self::minWeeklyHours();
             });
         }
         return $result;

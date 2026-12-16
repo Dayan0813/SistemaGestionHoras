@@ -56,29 +56,7 @@ class AuthController extends Controller
         $user = User::with('employee')->findOrFail(Auth::id());
 
         // =========================
-        // COORDINATOR → SU ÁREA
-        // =========================
-        if ($user->hasRole('coordinator')) {
-            $areaId = $user->employee?->area_id;
-
-            if (!$areaId) {
-                abort(403, 'No tienes un área asignada');
-            }
-
-            // 🔥 HARD REDIRECT (CLAVE)
-            return Inertia::location(route('areas.show', $areaId));
-        }
-
-        if ($user->hasRole('aux_admin_th') || $user->hasRole('aux_th')) {
-            return Inertia::location(route('programaciones'));
-        }
-
-        if ($user->hasRole('admin_nomina')) {
-            return Inertia::location(route('empleados'));
-        }
-
-        // =========================
-        // ADMIN → INICIO
+        // TODOS → INICIO
         // =========================
         return Inertia::location(route('inicio'));
     }

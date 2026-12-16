@@ -141,6 +141,7 @@ class AreaController extends Controller
             'centro_costo' => 'required|string|max:255|unique:areas,centro_costo',
             'descripcion' => 'nullable|string|max:1000',
             'scheduling_mode' => 'required|in:fijo,variable',
+            'grupo' => 'nullable|in:Atracciones,Alimentos,Mantenimiento,Administración,Seguridad',
             'coordinator_employee_uid' => 'nullable|exists:employees,uid',
         ]);
 
@@ -160,6 +161,7 @@ class AreaController extends Controller
         DB::transaction(function () use ($validated, $existingUser, $hasCoordinator) {
             $area = Area::create([
                 'nombre' => $validated['nombre'],
+                'grupo' => $validated['grupo'] ?? null,
                 'centro_costo' => $validated['centro_costo'],
                 'descripcion' => $validated['descripcion'] ?? null,
                 'scheduling_mode' => $validated['scheduling_mode'],
@@ -218,6 +220,7 @@ class AreaController extends Controller
             'centro_costo' => ['required', 'string', 'max:255', Rule::unique('areas', 'centro_costo')->ignore($area->id)],
             'descripcion' => 'nullable|string|max:1000',
             'scheduling_mode' => 'required|in:fijo,variable',
+            'grupo' => 'nullable|in:Atracciones,Alimentos,Mantenimiento,Administración,Seguridad',
         ]);
 
         $area->update($validated);
@@ -334,6 +337,11 @@ class AreaController extends Controller
             ],
             'activos' => $employees->where('estado', 'Activo')->values(),
             'inactivos' => $employees->where('estado', 'Inactivo')->values(),
+            'areas' => $user->hasRole('coordinator')
+                ? Area::whereIn('id', $user->coordinatorAreaIds() ?: [$user->employee?->area_id])->select('nombre', 'id', 'centro_costo')->orderBy('nombre')->get()
+                : Area::select('nombre', 'id', 'centro_costo')->orderBy('nombre')->get(),
+            'cargo' => \App\Models\cargo::pluck('name', 'id'),
+            'contrato' => \App\Models\contrato::pluck('name', 'id'),
         ]);
     }
 }

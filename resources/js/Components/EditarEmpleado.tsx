@@ -49,7 +49,6 @@ const EditEmployeeModal = ({ isOpen, onClose, employee, areas, cargo, contrato }
 
             setFormData({
                 uid: employee.uid ?? '',
-                userid: employee.userid ?? '',
                 // Empleados de antes de separar nombres y apellidos: se precarga el nombre
                 // completo en "Nombres" para que quien edite lo separe.
                 nombres: employee.nombres ?? (employee.apellidos ? '' : (employee.name ?? '')),
@@ -117,18 +116,6 @@ const EditEmployeeModal = ({ isOpen, onClose, employee, areas, cargo, contrato }
                                 readOnly
                                 title="El UID no se puede editar: identifica al empleado en programaciones, marcaciones y su cuenta de acceso."
                                 className="w-full rounded border bg-gray-100 px-3 py-2 text-gray-500"
-                            />
-                        </div>
-
-                        {/* UserID */}
-                        <div>
-                            <label className="block text-sm font-medium">UserID</label>
-                            <input
-                                type="text"
-                                name="userid"
-                                value={formData.userid}
-                                onChange={handleChange}
-                                className="w-full rounded border px-3 py-2 focus:ring-2 focus:ring-[#a81c24]"
                             />
                         </div>
 

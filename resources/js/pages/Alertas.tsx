@@ -1,3 +1,4 @@
+import EmployeeProfileModal from '@/Components/EmployeeProfileModal';
 import MainLayout from '@/Layouts/MainLayout';
 import { AlertTriangle, Bell, Calendar, Clock, Users } from 'lucide-react';
 import React, { useState } from 'react';
@@ -9,7 +10,7 @@ interface Alerta {
     tipo:      TipoAlerta;
     severidad: Severidad;
     fecha:     string;
-    empleado:  { uid: string; name: string } | null;
+    empleado:  { userid: string; name: string } | null;
     area:      string | null;
     detalle:   string;
 }
@@ -59,6 +60,8 @@ export default function Alertas() {
     const [error,    setError]    = useState('');
     const [buscado,  setBuscado]  = useState(false);
     const [filtroTipo, setFiltroTipo] = useState<TipoAlerta | ''>('');
+    // uid del empleado cuya ficha se muestra; null = modal cerrado.
+    const [profileUid, setProfileUid] = useState<string | null>(null);
 
     async function buscar() {
         setCargando(true);
@@ -196,9 +199,14 @@ export default function Alertas() {
 
                             <div className="mt-2 space-y-0.5">
                                 {alerta.empleado && (
-                                    <p className="text-sm font-semibold text-gray-800">
+                                    <button
+                                        type="button"
+                                        onClick={() => setProfileUid(alerta.empleado!.userid)}
+                                        title="Ver perfil del empleado"
+                                        className="text-left text-sm font-semibold text-gray-800 underline decoration-dotted underline-offset-2 hover:text-[#a81c24]"
+                                    >
                                         {alerta.empleado.name}
-                                    </p>
+                                    </button>
                                 )}
                                 {alerta.area && (
                                     <p className="text-xs text-gray-500">Área: {alerta.area}</p>
@@ -221,6 +229,8 @@ export default function Alertas() {
                     </p>
                 </div>
             )}
+
+            <EmployeeProfileModal uid={profileUid} onClose={() => setProfileUid(null)} />
 
         </div>
     );

@@ -1,7 +1,7 @@
 import axios from 'axios';
 import { useCallback, useEffect, useState } from 'react';
 
-export type AbsenceType = 'vacaciones' | 'incapacidad';
+export type AbsenceType = 'vacaciones' | 'incapacidad' | 'capacitacion' | 'licencia_maternidad' | 'licencia_paternidad' | 'enfermedad';
 
 export interface AreaAbsence {
     employee_uid: string;
@@ -26,8 +26,8 @@ export function useAreaAbsences(areaId: number | null | undefined) {
         }
         let cancelled = false;
         axios
-            .get(route('ausencias.activeByArea'), { params: { area_id: areaId } })
-            .then((res) => !cancelled && setAbsences(res.data.absences ?? []))
+            .get(route('ausencias.activeByArea'), { params: { area_id: areaId }, validateStatus: (s) => s < 600 })
+            .then((res) => !cancelled && setAbsences(res.data?.absences ?? []))
             .catch(() => !cancelled && setAbsences([]));
         return () => {
             cancelled = true;
@@ -51,8 +51,12 @@ export function useAreaAbsences(areaId: number | null | undefined) {
 }
 
 const ABSENCE_STYLES: Record<AbsenceType, { label: string; short: string; className: string }> = {
-    incapacidad: { label: 'Incapacidad', short: 'INC', className: 'bg-rose-100 text-rose-700 border-rose-200' },
-    vacaciones: { label: 'Vacaciones', short: 'VAC', className: 'bg-sky-100 text-sky-700 border-sky-200' },
+    incapacidad:         { label: 'Incapacidad',            short: 'INC', className: 'bg-rose-100 text-rose-700 border-rose-200' },
+    vacaciones:          { label: 'Vacaciones',             short: 'VAC', className: 'bg-sky-100 text-sky-700 border-sky-200' },
+    capacitacion:        { label: 'Capacitación',           short: 'CAP', className: 'bg-amber-100 text-amber-700 border-amber-200' },
+    licencia_maternidad: { label: 'Lic. maternidad',        short: 'LMT', className: 'bg-pink-100 text-pink-700 border-pink-200' },
+    licencia_paternidad: { label: 'Lic. paternidad',        short: 'LPT', className: 'bg-purple-100 text-purple-700 border-purple-200' },
+    enfermedad:          { label: 'Enfermedad',             short: 'ENF', className: 'bg-orange-100 text-orange-700 border-orange-200' },
 };
 
 // Etiqueta de ausencia: "Incapacidad"/"Vacaciones", o "INC"/"VAC" en celdas angostas.

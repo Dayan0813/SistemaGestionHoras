@@ -4,7 +4,7 @@ import EmployeeProfileModal from '@/Components/EmployeeProfileModal';
 import MainLayout from '@/Layouts/MainLayout';
 import { Link, router, usePage } from '@inertiajs/react';
 import axios from 'axios';
-import { Briefcase, CalendarDays, Clock, Funnel, Pencil, Plus, Power, Trash2, X } from 'lucide-react';
+import { Briefcase, CalendarDays, CalendarCheck, Clock, Funnel, Pencil, Plus, Power, Trash2, X } from 'lucide-react';
 import React, { useEffect, useMemo, useState } from 'react';
 import EditAreaModal from './EditAreaModal';
 
@@ -18,6 +18,7 @@ interface Area {
     descripcion: string | null;
     centro_costo: string;
     scheduling_mode: 'fijo' | 'variable';
+    grupo: string | null;
 }
 
 interface Cargo {
@@ -79,13 +80,15 @@ interface EmployeeCardProps {
     e: Employee;
     active: boolean;
     canManage: boolean;
+    canViewProgram: boolean;
+    areaId: number;
     onOpenProfile: (uid: string) => void;
     onHours: (emp: { uid: string; name: string }) => void;
     onEdit: (emp: Employee) => void;
     onDelete: (id: number) => void;
 }
 
-function EmployeeCard({ e, active, canManage, onOpenProfile, onHours, onEdit, onDelete }: EmployeeCardProps) {
+function EmployeeCard({ e, active, canManage, canViewProgram, areaId, onOpenProfile, onHours, onEdit, onDelete }: EmployeeCardProps) {
     const today = e.today_calendar;
     const todayColor = today?.shift_type === 'N' ? 'bg-slate-100 text-slate-600' : 'bg-[#eaf3d3] text-[#5e7a15]';
 
@@ -123,6 +126,15 @@ function EmployeeCard({ e, active, canManage, onOpenProfile, onHours, onEdit, on
                     <button type="button" onClick={() => onOpenProfile(e.uid)} title="Ver perfil" className="rounded p-1 text-gray-400 hover:bg-gray-100 hover:text-gray-700">
                         <CalendarDays size={14} />
                     </button>
+                    {canViewProgram && (
+                        <Link
+                            href={route('programations.details', areaId)}
+                            title="Ver programación del área"
+                            className="rounded p-1 text-gray-400 hover:bg-gray-100 hover:text-gray-700"
+                        >
+                            <CalendarCheck size={14} />
+                        </Link>
+                    )}
                     {canManage && (
                         <>
                             <button type="button" onClick={() => onEdit(e)} title="Editar" className="rounded p-1 text-gray-400 hover:bg-gray-100 hover:text-gray-700">
@@ -148,8 +160,9 @@ export default function Show({ area, coordinator_name, stats, activos, inactivos
     const [profileUid, setProfileUid] = useState<string | null>(null);
     const [hoursEmployee, setHoursEmployee] = useState<{ uid: string; name: string } | null>(null);
     const [editEmployee, setEditEmployee] = useState<Employee | null>(null);
-    const { auth, flash } = usePage().props as unknown as { auth?: { user?: { permissions?: string[] } }; flash?: { warning?: string; success?: string } };
-    const canManageAreas = auth?.user?.permissions?.includes('areas.gestionar') ?? false;
+    const { auth, flash } = usePage().props as unknown as { auth?: { user?: { permissions?: string[]; roles?: string[] } }; flash?: { warning?: string; success?: string } };
+    const isAdminNomina = auth?.user?.roles?.includes('admin_nomina') ?? false;
+    const canManageAreas = (auth?.user?.permissions?.includes('areas.gestionar') ?? false) || isAdminNomina;
     const canViewProgram = auth?.user?.permissions?.includes('programaciones.ver') ?? false;
     const canManageEmployees = auth?.user?.permissions?.includes('empleados.gestionar') ?? false;
     const canManagePositions = auth?.user?.permissions?.includes('work_positions.gestionar') ?? false;
@@ -361,7 +374,7 @@ export default function Show({ area, coordinator_name, stats, activos, inactivos
                         </thead>
                         <tbody className="divide-y divide-gray-50">
                             {todosFiltrados.map((e) => (
-                                <EmployeeCard key={e.id} e={e} active={e.estado === 'Activo'} canManage={canManageEmployees} onOpenProfile={setProfileUid} onHours={setHoursEmployee} onEdit={setEditEmployee} onDelete={handleDelete} />
+                                <EmployeeCard key={e.id} e={e} active={e.estado === 'Activo'} canManage={canManageEmployees} canViewProgram={canViewProgram} areaId={area.id} onOpenProfile={setProfileUid} onHours={setHoursEmployee} onEdit={setEditEmployee} onDelete={handleDelete} />
                             ))}
                         </tbody>
                     </table>
@@ -423,7 +436,7 @@ export default function Show({ area, coordinator_name, stats, activos, inactivos
                 )}
             </div>
 
-            <EmployeeProfileModal uid={profileUid} onClose={() => setProfileUid(null)} />
+            <EmployeeProfileModal uid={profileUid} onClose={() => setProfileUid(null)} areaId={canViewProgram ? area.id : null} />
             <EmployeeHoursModal employee={hoursEmployee} onClose={() => setHoursEmployee(null)} />
             <EditEmployeeModal isOpen={!!editEmployee} employee={editEmployee as any} onClose={() => setEditEmployee(null)} areas={areas} contrato={contrato} cargo={cargo} />
 

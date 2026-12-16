@@ -12,8 +12,11 @@ class Employee extends Model
     use HasFactory;
 
     protected $fillable = [
+        // `uid` es el único identificador del empleado: código de nómina y, a la
+        // vez, el número con el que marca en el huellero. La columna `userid`
+        // existía como copia de ese mismo valor y se eliminó: al duplicarlo se
+        // desincronizaba y las marcaciones se atribuían a otra persona.
         'uid',
-        'userid',
         'zk_uid',
         'name',
         'nombres',
@@ -87,6 +90,14 @@ class Employee extends Model
     public function area()
     {
         return $this->belongsTo(area::class);
+    }
+
+    //
+
+    /** Respaldo de las huellas del empleado leídas de los huelleros. */
+    public function fingerprintTemplates()
+    {
+        return $this->hasMany(FingerprintTemplate::class);
     }
 
     //

@@ -1,5 +1,6 @@
+import { Link } from '@inertiajs/react';
 import axios from 'axios';
-import { X } from 'lucide-react';
+import { CalendarCheck, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 
 interface Profile {
@@ -22,12 +23,14 @@ interface Props {
     // uid del empleado a mostrar; null cierra el modal (mismo patrón que EmployeeHoursModal).
     uid: string | null;
     onClose: () => void;
+    // Si se pasa, muestra un enlace directo a la programación del área.
+    areaId?: number | null;
 }
 
 // Ficha de solo lectura de un empleado — se abre al hacer clic en su nombre desde las
 // vistas de programación (Consulta por área, Vista previa). Reutiliza el mismo look de
 // modal que el resto de la app (fondo oscuro + tarjeta blanca centrada).
-export default function EmployeeProfileModal({ uid, onClose }: Props) {
+export default function EmployeeProfileModal({ uid, onClose, areaId }: Props) {
     const [profile, setProfile] = useState<Profile | null>(null);
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState<string | null>(null);
@@ -101,6 +104,19 @@ export default function EmployeeProfileModal({ uid, onClose }: Props) {
                                 </div>
                             </div>
                         </div>
+
+                        {areaId && (
+                            <div className="mt-4">
+                                <Link
+                                    href={route('programations.details', areaId)}
+                                    onClick={onClose}
+                                    className="inline-flex items-center gap-1.5 rounded-md border border-[#95c020] px-3 py-1.5 text-xs font-semibold text-[#5e7a15] hover:bg-[#95c020] hover:text-white"
+                                >
+                                    <CalendarCheck size={13} />
+                                    Ver programación del área
+                                </Link>
+                            </div>
+                        )}
 
                         <dl className="mt-6 grid grid-cols-2 gap-x-4 gap-y-3">
                             {fields.map(([label, value]) => (

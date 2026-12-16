@@ -60,6 +60,7 @@ export default function MainLayout({ children, RouteNavbar }: MainLayoutProps) {
 
     const isAdmin       = roles.includes('admin');
     const isAdminNomina = roles.includes('admin_nomina');
+    const isAuxTh       = roles.includes('aux_th');
     const canProgram = permissions.includes('programaciones.crear');
     const canViewProgram = permissions.includes('programaciones.ver');
     const canEmployees = permissions.includes('empleados.ver');
@@ -102,14 +103,22 @@ export default function MainLayout({ children, RouteNavbar }: MainLayoutProps) {
                         <NavItem label="Inicio" active={RouteNavbar === 'inicio'} href={route('inicio')} />
                     )}
 
-                    {isAdmin && (
+                    {(isAdmin || canManageDevices) && (
                         <NavGroup label="Servicios" open={serviciosOpen} onToggle={() => setServiciosOpen(o => !o)}>
-                            <NavItem label="Dispositivos"        active={RouteNavbar === 'devices'}               href={route('devices.index')} />
-                            <NavItem label="Consolidados"        active={RouteNavbar === 'consolidations'}         href={route('consolidations.index')} />
-                            <NavItem label="Crear Usuario"       active={RouteNavbar === 'users.create'}           href={route('users.create')} />
-                            <NavItem label="Plan Vacacional"     active={RouteNavbar === 'plan-vacaciones'}        href={route('plan-vacaciones')} />
-                            <NavItem label="Cal. Operativo"      active={RouteNavbar === 'operatingCalendar'}      href={route('operatingCalendar.index')} />
-                            <NavItem label="Novedades"           active={RouteNavbar === 'ausencias'}              href={route('ausencias')} />
+                            {canManageDevices && (
+                                <NavItem label="Dispositivos"    active={RouteNavbar === 'devices'}               href={route('devices.index')} />
+                            )}
+                            {isAdmin && (
+                                <>
+                                    <NavItem label="Consolidados"        active={RouteNavbar === 'consolidations'}         href={route('consolidations.index')} />
+                                    <NavItem label="Control"             active={RouteNavbar === 'consolidations.control'} href={route('consolidations.control')} />
+                                    <NavItem label="Temporales"          active={RouteNavbar === 'temporales.consolidado'} href={route('temporales.consolidado')} />
+                                    <NavItem label="Crear Usuario"       active={RouteNavbar === 'users.create'}           href={route('users.create')} />
+                                    <NavItem label="Plan Vacacional"     active={RouteNavbar === 'plan-vacaciones'}        href={route('plan-vacaciones')} />
+                                    <NavItem label="Cal. Operativo"      active={RouteNavbar === 'operatingCalendar'}      href={route('operatingCalendar.index')} />
+                                    <NavItem label="Novedades"           active={RouteNavbar === 'ausencias'}              href={route('ausencias')} />
+                                </>
+                            )}
                         </NavGroup>
                     )}
 
@@ -137,6 +146,9 @@ export default function MainLayout({ children, RouteNavbar }: MainLayoutProps) {
                                     <NavItem label="Áreas"                 active={RouteNavbar === 'areas'}                  href={route('areas')} />
                                 )}
                                 {canMarkings && (
+                                    <NavItem label="Buscar por Cédula"     active={RouteNavbar === 'marcaciones.cedula'}      href={route('marcaciones.cedula')} />
+                                )}
+                                {canMarkings && (
                                     <NavItem label="Cal. vs Marcaciones"   active={RouteNavbar === 'calendario-marcaciones'}  href={route('calendario.marcaciones')} />
                                 )}
                                 {canMarkings && (
@@ -144,9 +156,6 @@ export default function MainLayout({ children, RouteNavbar }: MainLayoutProps) {
                                 )}
                                 {canAbsences && !isAdmin && (
                                     <NavItem label="Ausencias"             active={RouteNavbar === 'ausencias'}              href={route('ausencias')} />
-                                )}
-                                {canManageDevices && (
-                                    <NavItem label="Dispositivos"          active={RouteNavbar === 'devices'}                href={route('devices.index')} />
                                 )}
                             </NavGroup>
                         ) : (
@@ -175,6 +184,9 @@ export default function MainLayout({ children, RouteNavbar }: MainLayoutProps) {
                                         {canAbsences && (
                                             <NavItem label="Plan Vacacional" active={RouteNavbar === 'plan-vacaciones'} href={route('plan-vacaciones')} />
                                         )}
+                                        {roles.includes('coordinator') && !isAuxTh && (
+                                            <NavItem label="Cal. Operativo" active={RouteNavbar === 'operatingCalendar'} href={route('operatingCalendar.index')} />
+                                        )}
                                     </NavGroup>
                                 )}
 
@@ -191,8 +203,14 @@ export default function MainLayout({ children, RouteNavbar }: MainLayoutProps) {
                                 {/* Nómina */}
                                 {canConsolidados && !roles.includes('coordinator') && (
                                     <NavGroup label="Nómina" open={nominaOpen} onToggle={() => setNominaOpen(o => !o)}>
-                                        <NavItem label="Consolidados" active={RouteNavbar === 'consolidations'} href={route('consolidations.index')} />
+                                        <NavItem label="Consolidados" active={RouteNavbar === 'consolidations'}         href={route('consolidations.index')} />
+                                        <NavItem label="Control"      active={RouteNavbar === 'consolidations.control'} href={route('consolidations.control')} />
+                                        <NavItem label="Temporales"   active={RouteNavbar === 'temporales.consolidado'} href={route('temporales.consolidado')} />
                                     </NavGroup>
+                                )}
+
+                                {isAuxTh && (
+                                    <NavItem label="Cal. Operativo" active={RouteNavbar === 'operatingCalendar'} href={route('operatingCalendar.index')} />
                                 )}
 
                                 {canManageDevices && (

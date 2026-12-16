@@ -33,6 +33,18 @@ class CompanySetting extends Model
         return $value ?? $default;
     }
 
+    public static function getFloat(string $key, float $default): float
+    {
+        $value = static::get($key);
+        return $value !== null ? (float) $value : $default;
+    }
+
+    public static function getInt(string $key, int $default): int
+    {
+        $value = static::get($key);
+        return $value !== null ? (int) $value : $default;
+    }
+
     public static function set(string $key, mixed $value): void
     {
         static::updateOrCreate(['key' => $key], ['value' => $value]);

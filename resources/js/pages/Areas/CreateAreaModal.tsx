@@ -2,6 +2,8 @@ import { useForm } from '@inertiajs/react';
 import { XCircle } from 'lucide-react';
 import React, { useEffect, useState } from 'react';
 
+const GRUPOS = ['Atracciones', 'Alimentos', 'Mantenimiento', 'Administración', 'Seguridad'] as const;
+
 interface EligibleEmployee {
     uid: string;
     name: string;
@@ -25,6 +27,7 @@ export default function CreateAreaModal({ show, eligibleEmployees, onClose }: Pr
         centro_costo: '',
         descripcion: '',
         scheduling_mode: 'fijo',
+        grupo: '',
         coordinator_employee_uid: '',
         coordinator_email: '',
         coordinator_password: '',
@@ -131,6 +134,19 @@ export default function CreateAreaModal({ show, eligibleEmployees, onClose }: Pr
                             días sueltos según la afluencia.
                         </p>
                         {errors.scheduling_mode && <p className="mt-1 text-xs text-red-600">{errors.scheduling_mode}</p>}
+                    </div>
+
+                    <div>
+                        <label className="block text-sm font-medium text-gray-700">Grupo</label>
+                        <select
+                            value={data.grupo}
+                            onChange={(e) => setData('grupo', e.target.value)}
+                            className="mt-1 w-full rounded border border-gray-300 px-3 py-2 focus:ring-2 focus:ring-[#a81c24] focus:outline-none"
+                        >
+                            <option value="">— Sin grupo (independiente) —</option>
+                            {GRUPOS.map((g) => <option key={g} value={g}>{g}</option>)}
+                        </select>
+                        {errors.grupo && <p className="mt-1 text-xs text-red-600">{errors.grupo}</p>}
                     </div>
 
                     <div className="border-t pt-4">

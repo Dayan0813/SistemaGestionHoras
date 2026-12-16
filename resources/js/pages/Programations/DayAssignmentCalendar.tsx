@@ -61,7 +61,7 @@ export default function DayAssignmentCalendar({
     employeesList: Employee[];
     batches: DraftBatch[];
     scheduleByEmployee: Record<string, EmployeeSchedule>;
-    absenceForDay: (uid: string, dayISO: string) => 'vacaciones' | 'incapacidad' | null;
+    absenceForDay: (uid: string, dayISO: string) => import('./useAreaAbsences').AbsenceType | null;
     onSetEmployeeDate: (uid: string, dayISO: string, calendarId: number | null, workPositionId?: number | null) => void;
     onEditCalendar: (id: number) => void;
     onCreateCalendar: () => void;

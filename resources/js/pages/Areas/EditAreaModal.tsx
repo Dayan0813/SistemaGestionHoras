@@ -2,12 +2,16 @@ import { useForm } from '@inertiajs/react';
 import { XCircle } from 'lucide-react';
 import React, { useEffect } from 'react';
 
+const GRUPOS = ['Atracciones', 'Alimentos', 'Mantenimiento', 'Administración', 'Seguridad'] as const;
+type Grupo = typeof GRUPOS[number];
+
 interface AreaData {
     id: number;
     nombre: string;
     centro_costo: string;
     descripcion: string | null;
     scheduling_mode: 'fijo' | 'variable';
+    grupo: string | null;
 }
 
 interface Props {
@@ -22,6 +26,7 @@ export default function EditAreaModal({ show, area, onClose }: Props) {
         centro_costo: area.centro_costo,
         descripcion: area.descripcion ?? '',
         scheduling_mode: area.scheduling_mode,
+        grupo: area.grupo ?? '',
     });
 
     // El modal nunca se desmonta (show solo controla un return temprano), así
@@ -34,6 +39,7 @@ export default function EditAreaModal({ show, area, onClose }: Props) {
                 centro_costo: area.centro_costo,
                 descripcion: area.descripcion ?? '',
                 scheduling_mode: area.scheduling_mode,
+                grupo: area.grupo ?? '',
             });
         }
         // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -113,6 +119,19 @@ export default function EditAreaModal({ show, area, onClose }: Props) {
                             la afluencia.
                         </p>
                         {errors.scheduling_mode && <p className="mt-1 text-xs text-red-600">{errors.scheduling_mode}</p>}
+                    </div>
+
+                    <div>
+                        <label className="block text-sm font-medium text-gray-700">Grupo</label>
+                        <select
+                            value={data.grupo}
+                            onChange={(e) => setData('grupo', e.target.value)}
+                            className="mt-1 w-full rounded border border-gray-300 px-3 py-2 focus:ring-2 focus:ring-[#a81c24] focus:outline-none"
+                        >
+                            <option value="">— Sin grupo (independiente) —</option>
+                            {GRUPOS.map((g) => <option key={g} value={g}>{g}</option>)}
+                        </select>
+                        {errors.grupo && <p className="mt-1 text-xs text-red-600">{errors.grupo}</p>}
                     </div>
 
                     <div className="flex justify-end gap-3 border-t pt-4">

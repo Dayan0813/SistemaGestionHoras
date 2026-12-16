@@ -13,19 +13,19 @@ use Carbon\CarbonPeriod;
 use Illuminate\Http\Request;
 
 class AlertasController extends Controller
+
 {
     public function debug(Request $request)
     {
         $fecha = $request->input('fecha', now()->toDateString());
         $desde = Carbon::parse($fecha)->startOfDay();
         $hasta = Carbon::parse($fecha)->endOfDay();
-
         // Marcaciones del día
         $marcaciones = MarkingLog::with('employee')
             ->whereBetween('fecha', [$desde->toDateString(), $hasta->toDateString()])
             ->get()
             ->map(fn($m) => [
-                'uid'    => $m->empleado_uid,
+                'userid'    => $m->empleado_uid,
                 'nombre' => $m->employee?->name,
                 'fecha'  => \Carbon\Carbon::parse($m->fecha)->toDateString(),
                 'hora'   => $m->hora,
@@ -38,7 +38,7 @@ class AlertasController extends Controller
             ->where('end_date', '>=', $fecha)
             ->get()
             ->map(fn($p) => [
-                'uid'       => $p->employee_uid,
+                'userid'       => $p->employee_uid,
                 'nombre'    => $p->employee?->name,
                 'work_days' => $p->work_days,
                 'dia_iso'   => (int) Carbon::parse($fecha)->isoFormat('E'),
@@ -48,10 +48,10 @@ class AlertasController extends Controller
         foreach ($progs as $p) {
             $diaSemana = $p['dia_iso'];
             if ($p['work_days'] !== null && !in_array($diaSemana, $p['work_days'])) continue;
-            $diasConTurno[$p['uid']] = true;
+            $diasConTurno[$p['userid']] = true;
         }
 
-        $sinProg = $marcaciones->filter(fn($m) => empty($diasConTurno[$m['uid']]));
+        $sinProg = $marcaciones->filter(fn($m) => empty($diasConTurno[$m['userid']]));
 
         return response()->json([
             'fecha'          => $fecha,
@@ -118,7 +118,7 @@ class AlertasController extends Controller
               $sesiones = $resolver->getDailyWork(
                 $prog->employee_uid,
                 $dia->copy(),
-                ['shift_type' => $calendar->shift_type ?? 'D']
+                ['shift_type' => $calendar->shift_type ?? 'D', 'entrada' => $calendar->hora_entrada, 'salida' => $calendar->hora_salida]
              );
 
              if($sesiones === null ) { 
@@ -127,7 +127,7 @@ class AlertasController extends Controller
                     'severidad' => 'alta',
                     'fecha' => $dia->toDateString(),
                     'empleado' =>[
-                        'uid' => $prog->employee->uid,
+                        'userid' => $prog->employee->uid,
                         'name' => $prog->employee->name,
                     ],
                     'area' => $prog->area->nombre ?? null,
@@ -167,10 +167,24 @@ class AlertasController extends Controller
             $salidaEsperada->addDay();
             }
 
-          $marcaciones = MarkingLog::where('empleado_uid', $prog->employee_uid)
-         ->whereDate('fecha' , $dia->toDateString())
-          ->orderBy('timestamp')
-          ->get();
+          // Usar la misma ventana que MarkingResolver para turnos diurnos:
+         // entrada - 2h (mín. 00:00 del día) hasta 06:00 del día siguiente.
+         // Así no se detecta como "fuera de horario" una marcación que
+         // getDailyWork ni siquiera consideraría válida para ese turno.
+         $ventanaInicio = $entradaEsperada->copy()->subHours(2);
+         if ($ventanaInicio->lt($dia->copy()->startOfDay())) {
+             $ventanaInicio = $dia->copy()->startOfDay();
+         }
+         $ventanaFin = $dia->copy()->addDay()->setTime(6, 0, 0);
+         if ($calendar->shift_type === 'N') {
+             $ventanaInicio = $dia->copy()->setTime(12, 0, 0);
+             $ventanaFin    = $dia->copy()->addDay()->setTime(12, 0, 0);
+         }
+
+         $marcaciones = MarkingLog::where('empleado_uid', $prog->employee_uid)
+             ->whereBetween('timestamp', [$ventanaInicio, $ventanaFin])
+             ->orderBy('timestamp')
+             ->get();
 
           if ($marcaciones->isEmpty()) continue;
 
@@ -183,7 +197,7 @@ class AlertasController extends Controller
                 'severidad' => 'media',
                 'fecha' => $dia->toDateString(),
                 'empleado' => [
-                    'uid' => $prog->employee->uid,
+                    'userid' => $prog->employee->uid,
                     'name' => $prog->employee->name,
                 ],
                 'area' => $prog->area->nombre ?? null,
@@ -203,7 +217,7 @@ class AlertasController extends Controller
     $programaciones = $this->getProgramaciones($desde, $hasta, $areaId);
 
     $porEmpleado = $programaciones->groupBy('employee_uid');
-    foreach ($porEmpleado as $uid => $progs){
+    foreach ($porEmpleado as $userid => $progs){
         $diasSinMarcar = 0;
         $inicioRacha = null;
 
@@ -222,7 +236,7 @@ class AlertasController extends Controller
             $inicioRacha = null;
             continue;
         }
-        $marcaciones = MarkingLog::where('empleado_uid', $uid)
+        $marcaciones = MarkingLog::where('empleado_uid', $userid)
          ->whereDate('fecha' , $dia->toDateString())
          ->exists();
 
@@ -237,7 +251,7 @@ class AlertasController extends Controller
                     'severidad' => 'alta',
                     'fecha' => $dia->toDateString(),
                     'empleado' => [
-                        'uid' => $empleado->uid,
+                        'userid' => $empleado->uid,
                         'name' => $empleado->name,
                     ],
                     'area' => $progs->first()->area->nombre?? null,
@@ -330,7 +344,7 @@ class AlertasController extends Controller
                     'severidad' => 'info',
                     'fecha' => Carbon::parse($prog->start_date)->toDateString(),
                     'empleado' => [
-                        'uid' => $prog->employee->uid,
+                        'userid' => $prog->employee->uid,
                         'name' => $prog->employee->name,
                     ],
                     'area' => $prog->area->nombre ?? null,
@@ -371,10 +385,10 @@ class AlertasController extends Controller
             ->groupBy(fn($m) => $m->empleado_uid . '|' . \Carbon\Carbon::parse($m->fecha)->toDateString());
 
         foreach ($marcaciones as $key => $grupo) {
-            [$uid, $fecha] = explode('|', $key, 2);
+            [$userid, $fecha] = explode('|', $key, 2);
 
             // Tiene turno asignado ese día → no es alerta
-            if (!empty($diasConTurno[$uid][$fecha])) continue;
+            if (!empty($diasConTurno[$userid][$fecha])) continue;
 
             $empleado = $grupo->first()->employee;
             if (!$empleado) continue;
@@ -392,7 +406,7 @@ class AlertasController extends Controller
                 'tipo'      => 'marcacion_sin_programacion',
                 'severidad' => 'media',
                 'fecha'     => $fecha,
-                'empleado'  => ['uid' => $empleado->uid, 'name' => $empleado->name],
+                'empleado'  => ['userid' => $empleado->uid, 'name' => $empleado->name],
                 'area'      => $empleado->area?->nombre ?? null,
                 'detalle'   => $detalle,
             ];
@@ -446,7 +460,7 @@ class AlertasController extends Controller
                         'severidad' => 'media',
                         'fecha'     => $dia->toDateString(),
                         'empleado'  => [
-                            'uid'  => $prog->employee->uid,
+                            'userid'  => $prog->employee->uid,
                             'name' => $prog->employee->name,
                         ],
                         'area'    => $prog->area->nombre ?? null,

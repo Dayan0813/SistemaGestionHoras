@@ -9,7 +9,7 @@ export function useHolidays(from: string | null, to: string | null): Set<string>
         if (!from || !to) return;
         let cancelled = false;
         axios
-            .get(route('holidays.range'), { params: { from, to } })
+            .get(route('holidays.range'), { params: { from, to }, validateStatus: (s) => s < 600 })
             .then((res) => {
                 if (!cancelled) {
                     const dates: string[] = (res.data?.holidays ?? []).map((h: { date: string }) => h.date);

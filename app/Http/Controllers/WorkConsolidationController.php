@@ -34,9 +34,10 @@ class WorkConsolidationController extends Controller
         // criterio que Programaciones/Calendarios/Puestos): antes esta
         // pantalla mostraba empleados y consolidados de TODA la empresa.
         $user = auth()->user();
-        $areaId = $user->hasRole('admin') || $user->hasRole('admin_nomina') ? null : $user->employee?->area_id;
+        $canSeeAll = $user->hasRole('admin') || $user->hasRole('admin_nomina') || $user->hasRole('aux_th') || $user->hasRole('aux_admin_th');
+        $areaId = $canSeeAll ? null : $user->employee?->area_id;
 
-        if (!$user->hasRole('admin') && !$user->hasRole('admin_nomina') && !$areaId) {
+        if (!$canSeeAll && !$areaId) {
             abort(403, 'Usuario sin empleado asociado');
         }
 
@@ -90,8 +91,8 @@ class WorkConsolidationController extends Controller
                 'unplanned'              => $record->unplanned,
             ];
 
-            // Total por registro, Excluimos Unplanned
-            $total_hours = array_sum($hours) - $hours['unplanned'];
+            // Total por registro (incluye unplanned)
+            $total_hours = array_sum($hours);
 
             // ==== SUMAS GLOBALES ====
             foreach ($hours as $key => $value) {
@@ -128,14 +129,99 @@ class WorkConsolidationController extends Controller
     }
 
 
+    // Página de Control — vista de detalle por persona con clasificación de días
+
+    public function controlPage()
+    {
+        $user   = auth()->user();
+        $canSeeAll = $user->hasRole('admin') || $user->hasRole('admin_nomina') || $user->hasRole('aux_th') || $user->hasRole('aux_admin_th');
+        $areaId = $canSeeAll ? null : $user->employee?->area_id;
+
+        if (!$canSeeAll && !$areaId) {
+            abort(403, 'Usuario sin empleado asociado');
+        }
+
+        $employees = Employee::with('area:id,nombre')
+            ->when($areaId, fn($q) => $q->where('area_id', $areaId))
+            ->select('uid', 'nombres', 'apellidos', 'area_id')
+            ->orderByName()
+            ->get()
+            ->map(fn ($e) => [
+                'uid'  => $e->uid,
+                'name' => trim($e->nombres . ' ' . $e->apellidos),
+                'area' => $e->area?->nombre,
+            ]);
+
+        $areas = area::select('id', 'nombre', 'grupo')
+            ->when($areaId, fn($q) => $q->where('id', $areaId))
+            ->orderBy('grupo')->orderBy('nombre')
+            ->get();
+
+        // Consolidados existentes — sin paginar para que el frontend pueda filtrar/navegar
+        // Subareas (work_positions con attraction)
+        $workPositions = \DB::table('work_positions')
+            ->select('id', 'area_id', 'attraction')
+            ->when($areaId, fn($q) => $q->where('area_id', $areaId))
+            ->get()
+            ->groupBy('area_id');
+
+        $consolidados = WorkConsolidation::orderBy('week_start')
+            ->when($areaId, fn($q) => $q->whereHas('employee', fn($eq) => $eq->where('area_id', $areaId)))
+            ->with('employee:uid,nombres,apellidos,area_id,empresa')
+            ->get()
+            ->map(function ($r) use ($workPositions) {
+                $emp       = $r->employee;
+                $aId       = $emp?->area_id;
+                $wpGroup   = $aId ? ($workPositions->get($aId) ?? collect()) : collect();
+                $subareas  = $wpGroup->pluck('attraction')->unique()->filter()->values();
+                $extraH    = (float) $r->extra_day + $r->extra_night + $r->extra_festive_day + $r->extra_festive_night;
+                $totalH    = (float) $r->ordinary_day + $r->ordinary_night
+                    + $r->ordinary_festive_day + $r->ordinary_festive_night
+                    + $extraH + $r->unplanned;
+                return [
+                    'id'              => $r->id,
+                    'employee_uid'    => $r->employee_uid,
+                    'employee_name'   => $emp ? trim($emp->nombres . ' ' . $emp->apellidos) : $r->employee_uid,
+                    'employee_area_id'=> $aId,
+                    'subareas'        => $subareas->toArray(),
+                    'es_temporal'     => $emp?->empresa === '2',
+                    'week_start'      => $r->week_start,
+                    'week_end'        => $r->week_end,
+                    'scheduled_hours' => $r->scheduled_hours,
+                    'hours'           => [
+                        'ordinary_day'           => $r->ordinary_day,
+                        'ordinary_night'         => $r->ordinary_night,
+                        'ordinary_festive_day'   => $r->ordinary_festive_day,
+                        'ordinary_festive_night' => $r->ordinary_festive_night,
+                        'extra_day'              => $r->extra_day,
+                        'extra_night'            => $r->extra_night,
+                        'extra_festive_day'      => $r->extra_festive_day,
+                        'extra_festive_night'    => $r->extra_festive_night,
+                        'unplanned'              => $r->unplanned,
+                    ],
+                    'extra_hours'     => $extraH,
+                    'total_hours'     => $totalH,
+                    'payload'         => $r->daily_breakdown,
+                ];
+            });
+
+        return inertia('WorkConsolidation/Control', [
+            'employees'        => $employees,
+            'areas'            => $areas,
+            'consolidados'     => $consolidados,
+            'currentRouteName' => 'consolidations.control',
+        ]);
+    }
+
     // Generator de las facturas
 
     public function generator()
     {
         $user = auth()->user();
-        $areaId = $user->hasRole('admin') || $user->hasRole('admin_nomina') ? null : $user->employee?->area_id;
+        $canSeeAll = $user->hasRole('admin') || $user->hasRole('admin_nomina') || $user->hasRole('aux_th') || $user->hasRole('aux_admin_th');
+        $areaId = $canSeeAll ? null : $user->employee?->area_id;
 
-        if (!$user->hasRole('admin') && !$user->hasRole('admin_nomina') && !$areaId) {
+        if (!$canSeeAll && !$areaId) {
             abort(403, 'Usuario sin empleado asociado');
         }
 
@@ -219,6 +305,115 @@ class WorkConsolidationController extends Controller
     }
 
     // Funcion Bulk
+
+    /**
+     * Calcula consolidados en tiempo real (sin guardar) para todos los empleados
+     * del área/empresa en un mes dado. Devuelve el mismo formato que controlPage.
+     */
+    public function liveByMonth(Request $request)
+    {
+        $validated = $request->validate([
+            'year'  => 'required|integer|min:2020|max:2100',
+            'month' => 'required|integer|min:1|max:12',
+        ]);
+
+        $user      = auth()->user();
+        $canSeeAll = $user->hasRole('admin') || $user->hasRole('admin_nomina') || $user->hasRole('aux_th') || $user->hasRole('aux_admin_th');
+        $areaId    = $canSeeAll ? null : $user->employee?->area_id;
+
+        if (!$canSeeAll && !$areaId) abort(403);
+
+        $from = Carbon::create($validated['year'], $validated['month'], 1)->startOfDay();
+        $to   = $from->copy()->endOfMonth()->endOfDay();
+
+        // Empleados que tienen marcaciones en ese mes
+        $uidsConMarcaciones = \DB::table('marking_logs')
+            ->whereBetween('fecha', [$from->toDateString(), $to->toDateString()])
+            ->when($areaId, fn($q) => $q->whereIn('empleado_uid',
+                \App\Models\Employee::where('area_id', $areaId)->pluck('uid')
+            ))
+            ->distinct()->pluck('empleado_uid');
+
+        // Empleados que ya tienen consolidado guardado en este mes
+        $uidsConsolidados = WorkConsolidation::whereBetween('week_start', [$from->toDateString(), $to->toDateString()])
+            ->when($areaId, fn($q) => $q->whereHas('employee', fn($eq) => $eq->where('area_id', $areaId)))
+            ->distinct()->pluck('employee_uid');
+
+        // Solo los que tienen marcaciones pero NO consolidado guardado
+        $uidsLive = $uidsConMarcaciones->diff($uidsConsolidados)->values();
+
+        $employees = Employee::with('area:id,nombre')
+            ->whereIn('uid', $uidsLive)
+            ->select('uid', 'nombres', 'apellidos', 'area_id', 'empresa')
+            ->get();
+
+        $workPositions = \DB::table('work_positions')
+            ->select('id', 'area_id', 'attraction')
+            ->when($areaId, fn($q) => $q->where('area_id', $areaId))
+            ->get()->groupBy('area_id');
+
+        // Dividir el mes en semanas lun-dom y consolidar cada una
+        $consolidados = [];
+        $weekId = -1; // IDs negativos para distinguirlos de los guardados
+
+        foreach ($employees as $emp) {
+            // Semanas del mes: lunes al domingo
+            $cursor = $from->copy()->startOfWeek(Carbon::MONDAY);
+            while ($cursor->lte($to)) {
+                $wFrom = $cursor->copy()->max($from);
+                $wTo   = $cursor->copy()->endOfWeek(Carbon::SUNDAY)->min($to);
+
+                // Solo si hay marcaciones del empleado en esta semana
+                $hasMarcaciones = \DB::table('marking_logs')
+                    ->where('empleado_uid', $emp->uid)
+                    ->whereBetween('fecha', [$wFrom->toDateString(), $wTo->toDateString()])
+                    ->exists();
+
+                if ($hasMarcaciones) {
+                    $result  = $this->engine->consolidate($emp->uid, $wFrom, $wTo);
+                    // Filtrar payload solo a días dentro del rango wFrom–wTo
+                    $days = collect($result['days'] ?? [])->filter(function ($_, $fecha) use ($wFrom, $wTo) {
+                        return $fecha >= $wFrom->toDateString() && $fecha <= $wTo->toDateString();
+                    })->all();
+                    // Recalcular totales solo con los días filtrados
+                    $keys = ['ordinary_day','ordinary_night','ordinary_festive_day','ordinary_festive_night',
+                             'extra_day','extra_night','extra_festive_day','extra_festive_night','unplanned'];
+                    $t = array_fill_keys($keys, 0.0);
+                    foreach ($days as $day) {
+                        foreach ($keys as $k) {
+                            $t[$k] += $day['hours'][$k] ?? 0;
+                        }
+                    }
+                    $extraH  = $t['extra_day'] + $t['extra_night'] + $t['extra_festive_day'] + $t['extra_festive_night'];
+                    $totalH  = array_sum($t);
+                    $aId     = $emp->area_id;
+                    $wpGroup = $aId ? ($workPositions->get($aId) ?? collect()) : collect();
+                    $subareas = $wpGroup->pluck('attraction')->unique()->filter()->values();
+
+                    $consolidados[] = [
+                        'id'               => $weekId--,
+                        'employee_uid'     => $emp->uid,
+                        'employee_name'    => trim($emp->nombres . ' ' . $emp->apellidos),
+                        'employee_area_id' => $aId,
+                        'subareas'         => $subareas->toArray(),
+                        'es_temporal'      => $emp->empresa === '2',
+                        'week_start'       => $wFrom->toDateString(),
+                        'week_end'         => $wTo->toDateString(),
+                        'scheduled_hours'  => $result['scheduled_hours'],
+                        'hours'            => $t,
+                        'extra_hours'      => $extraH,
+                        'total_hours'      => $totalH,
+                        'payload'          => $days,
+                        'is_live'          => true,
+                    ];
+                }
+
+                $cursor->addWeek();
+            }
+        }
+
+        return response()->json(['consolidados' => $consolidados]);
+    }
 
     public function generateBulk(Request $request)
     {
@@ -331,9 +526,10 @@ class WorkConsolidationController extends Controller
     public function export(Request $request)
     {
         $user = auth()->user();
-        $areaId = $user->hasRole('admin') || $user->hasRole('admin_nomina') ? null : $user->employee?->area_id;
+        $canSeeAll = $user->hasRole('admin') || $user->hasRole('admin_nomina') || $user->hasRole('aux_th') || $user->hasRole('aux_admin_th');
+        $areaId = $canSeeAll ? null : $user->employee?->area_id;
 
-        if (!$user->hasRole('admin') && !$user->hasRole('admin_nomina') && !$areaId) {
+        if (!$canSeeAll && !$areaId) {
             abort(403, 'Usuario sin empleado asociado');
         }
 
@@ -372,7 +568,12 @@ class WorkConsolidationController extends Controller
         $result = $this->engine->consolidate($employeeUid, $from, $to);
         $t = $result['totals'];
 
-        // remplazar si ya existe
+        // Eliminar registros anteriores que se solapan con este rango para evitar duplicados
+        WorkConsolidation::where('employee_uid', $employeeUid)
+            ->where('week_start', '<=', $to->toDateString())
+            ->where('week_end',   '>=', $from->toDateString())
+            ->delete();
+
         $record = WorkConsolidation::updateOrCreate(
             [
                 'employee_uid' => $employeeUid,

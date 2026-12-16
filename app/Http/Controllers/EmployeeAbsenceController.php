@@ -165,7 +165,7 @@ class EmployeeAbsenceController extends Controller
     {
         $validated = $request->validate([
             'employee_uid' => 'required|string|exists:employees,uid',
-            'type' => 'required|in:vacaciones,incapacidad',
+            'type' => 'required|string|max:100',
             'start_date' => 'required|date',
             'end_date' => 'required|date|after_or_equal:start_date',
             // Opcional para cualquier tipo: sin reemplazo solo se bloquean los días del ausente

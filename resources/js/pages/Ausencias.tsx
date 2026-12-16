@@ -3,7 +3,7 @@ import MainLayout from '@/Layouts/MainLayout';
 import { router, usePage } from '@inertiajs/react';
 import axios from 'axios';
 import { AlertTriangle, CalendarOff, Plus, X } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import Autocomplete from './WorkConsolidation/EmployeeAutocomplete';
 
 interface EmployeeOption {
@@ -22,7 +22,7 @@ interface ScheduleRange {
 
 interface AbsenceRow {
     id: number;
-    type: 'vacaciones' | 'incapacidad';
+    type: string;
     // null cuando es una reserva de mes del plan de vacaciones sin fechas exactas todavía (ver
     // planned_month) — mismo caso que PlanVacaciones.tsx.
     start_date: string | null;
@@ -61,16 +61,84 @@ interface AusenciasPageProps {
     };
 }
 
-const TYPE_LABELS: Record<AbsenceRow['type'], string> = {
+const TYPE_LABELS: Record<string, string> = {
     vacaciones: 'Vacaciones',
     incapacidad: 'Incapacidad',
+    capacitacion: 'Capacitación',
+    licencia_maternidad: 'Licencia de maternidad',
+    licencia_paternidad: 'Licencia de paternidad',
+    enfermedad: 'Enfermedad',
 };
+
+const ABSENCE_TYPE_OPTIONS = [
+    { value: 'incapacidad', label: 'Incapacidad' },
+    { value: 'capacitacion', label: 'Capacitación' },
+    { value: 'licencia_maternidad', label: 'Licencia de maternidad' },
+    { value: 'licencia_paternidad', label: 'Licencia de paternidad' },
+    { value: 'enfermedad', label: 'Enfermedad' },
+];
 
 // Mismo criterio de formateo (es-CO, día/mes corto) que usa el resto de pantallas de
 // programación, sin acoplarse a programaciones.helpers.ts (pensado para otro dominio).
 // Laravel serializa start_date/end_date (cast 'date') como datetime ISO completo
 // ("2026-09-08T00:00:00.000000Z"), no como solo "YYYY-MM-DD" — se toma únicamente la
 // parte de fecha (primeros 10 caracteres) para evitar corrimientos de zona horaria.
+function AbsenceTypeCombobox({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+    const [inputValue, setInputValue] = useState(TYPE_LABELS[value] ?? value);
+    const [open, setOpen] = useState(false);
+    const containerRef = useRef<HTMLDivElement>(null);
+
+    useEffect(() => {
+        setInputValue(TYPE_LABELS[value] ?? value);
+    }, [value]);
+
+    useEffect(() => {
+        const handler = (e: MouseEvent) => {
+            if (containerRef.current && !containerRef.current.contains(e.target as Node)) setOpen(false);
+        };
+        document.addEventListener('mousedown', handler);
+        return () => document.removeEventListener('mousedown', handler);
+    }, []);
+
+    const filtered = ABSENCE_TYPE_OPTIONS.filter((o) => o.label.toLowerCase().includes(inputValue.toLowerCase()));
+
+    return (
+        <div ref={containerRef} className="relative">
+            <label className="mb-1 block text-xs font-semibold text-gray-500">Tipo</label>
+            <input
+                type="text"
+                value={inputValue}
+                onFocus={() => setOpen(true)}
+                onChange={(e) => {
+                    setInputValue(e.target.value);
+                    onChange(e.target.value);
+                    setOpen(true);
+                }}
+                onBlur={() => {
+                    // Si el texto escrito coincide exactamente con una opción, guarda el value interno
+                    const matched = ABSENCE_TYPE_OPTIONS.find((o) => o.label.toLowerCase() === inputValue.toLowerCase());
+                    if (matched) { setInputValue(matched.label); onChange(matched.value); }
+                }}
+                placeholder="Selecciona o escribe el tipo..."
+                className="w-full rounded-lg border border-gray-300 px-4 py-2.5 text-sm text-gray-800 focus:border-[#a81c24] focus:ring-2 focus:ring-[#a81c24]/30 focus:outline-none"
+            />
+            {open && filtered.length > 0 && (
+                <ul className="absolute z-50 mt-1 w-full rounded-lg border border-gray-200 bg-white shadow-lg">
+                    {filtered.map((o) => (
+                        <li
+                            key={o.value}
+                            onMouseDown={() => { onChange(o.value); setInputValue(o.label); setOpen(false); }}
+                            className="cursor-pointer px-4 py-2.5 text-sm text-gray-800 hover:bg-gray-50"
+                        >
+                            {o.label}
+                        </li>
+                    ))}
+                </ul>
+            )}
+        </div>
+    );
+}
+
 const formatIsoDate = (iso: string) =>
     new Date(`${iso.slice(0, 10)}T00:00:00`).toLocaleDateString('es-CO', { day: '2-digit', month: 'short', year: 'numeric' }).replace('.', '');
 
@@ -90,9 +158,7 @@ const Ausencias = ({ currentRouteName }: CurrentProps) => {
     const [isCreateOpen, setIsCreateOpen] = useState(false);
     const [absentEmployee, setAbsentEmployee] = useState<EmployeeOption | null>(null);
     const [replacementEmployee, setReplacementEmployee] = useState<EmployeeOption | null>(null);
-    // El plan de vacaciones se gestiona aparte, en PlanVacaciones.tsx (con su propio saldo de
-    // días, tandas y temporada alta) — desde este formulario solo se registran incapacidades.
-    const type: AbsenceRow['type'] = 'incapacidad';
+    const [type, setType] = useState('incapacidad');
     const [startDate, setStartDate] = useState('');
     const [endDate, setEndDate] = useState('');
     const [notes, setNotes] = useState('');
@@ -194,6 +260,7 @@ const Ausencias = ({ currentRouteName }: CurrentProps) => {
     const resetForm = () => {
         setAbsentEmployee(null);
         setReplacementEmployee(null);
+        setType('incapacidad');
         setStartDate('');
         setEndDate('');
         setNotes('');
@@ -492,12 +559,7 @@ const Ausencias = ({ currentRouteName }: CurrentProps) => {
                                 />
                             </div>
 
-                            <div>
-                                <label className="mb-1 block text-xs font-semibold text-gray-500">Tipo</label>
-                                <div className="w-full rounded-lg border border-gray-200 bg-gray-50 px-4 py-2.5 text-sm text-gray-700">
-                                    Incapacidad
-                                </div>
-                            </div>
+                            <AbsenceTypeCombobox value={type} onChange={setType} />
 
                             <div className="grid grid-cols-2 gap-3">
                                 <div>

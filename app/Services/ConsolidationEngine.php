@@ -4,6 +4,7 @@ namespace App\Services;
 
 use Carbon\Carbon;
 use Carbon\CarbonPeriod;
+use App\Models\CompanySetting;
 use App\Models\EmployeeAbsence;
 use App\Models\Holidays;
 
@@ -184,13 +185,16 @@ class ConsolidationEngine
 
             /** 3. Clasificación día/noche según reforma laboral */
             $hour  = (int) $cursor->format('H');
-            $isNight = ($hour >= 19 || $hour < 6);
+            $nightStart = CompanySetting::getInt('night_hour_start', 19);
+            $nightEnd   = CompanySetting::getInt('night_hour_end', 6);
+            $isNight = ($hour >= $nightStart || $hour < $nightEnd);
 
-            /** 
-             * REGLA ESPECIAL 03:00–06:00  
-             * Solo se aplica CUANDO ESTÁ FUERA DEL TURNO.  
+            /**
+             * REGLA ESPECIAL: horas previas al inicio del día (03:00–night_hour_end).
+             * Solo se aplica CUANDO ESTÁ FUERA DEL TURNO.
              */
-            $isNightExtraByLaw = (!$inside && $hour >= 3 && $hour < 6);
+            $extraNightBuffer = CompanySetting::getInt('extra_night_buffer_start', 3);
+            $isNightExtraByLaw = (!$inside && $hour >= $extraNightBuffer && $hour < $nightEnd);
 
             $bucket = null;
 

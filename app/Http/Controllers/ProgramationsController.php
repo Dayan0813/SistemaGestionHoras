@@ -125,6 +125,29 @@ class ProgramationsController extends Controller
     }
 
     /**
+     * Cambia el turno de un empleado en un día puntual (override individual).
+     * Usado por admin_nomina y aux_th para editar programaciones ya creadas.
+     */
+    public function singleOverride(Request $request)
+    {
+        $validated = $request->validate([
+            'programation_id' => 'required|integer|exists:programations,id',
+            'date'            => 'required|date',
+            'calendar_id'     => 'required|integer|exists:calendars,id',
+        ]);
+
+        $programation = Programations::with('overrides')->findOrFail($validated['programation_id']);
+        $this->ensureAreaAcces($programation->area_id);
+
+        ProgramationOverride::updateOrCreate(
+            ['programation_id' => $validated['programation_id'], 'date' => $validated['date']],
+            ['calendar_id' => $validated['calendar_id'], 'work_position_id' => $programation->work_position_id],
+        );
+
+        return response()->json(['ok' => true]);
+    }
+
+    /**
      * ===========================================
      *
      *  Retorno de los valores dinamicos para el detalle
@@ -132,9 +155,9 @@ class ProgramationsController extends Controller
      * ===========================================
      */
 
-    public function DinamicDetails(Request $request, int $areaId)
+    public function DinamicDetails(Request $request, int $area)
     {
-        $this->ensureAreaViewAccess($areaId);
+        $this->ensureAreaViewAccess($area);
 
         $validated = $request->validate([
             'year' => 'required|integer',
@@ -145,10 +168,36 @@ class ProgramationsController extends Controller
         if ($currentUser->hasRole('coordinator')) {
             $coordinatorAreaIds = $currentUser->coordinatorAreaIds();
         }
-        $employees = \App\Services\AreaScheduleQuery::forMonth($areaId, $validated['year'], $validated['month'], $coordinatorAreaIds);
+        $areaModel = \App\Models\area::find($area);
+
+        // include_pool=1 (pestaña Programar): en cada área se ofrece el personal de TODAS las
+        // áreas del usuario — coordinador: sus áreas asignadas; resto de roles: las áreas del
+        // mismo grupo. También trae a los empleados activos que aún no tienen ningún turno.
+        if ($request->boolean('include_pool')) {
+            $poolAreaIds = $coordinatorAreaIds;
+            if (empty($poolAreaIds) && !$currentUser->hasRole('coordinator') && $areaModel?->grupo) {
+                $poolAreaIds = \App\Models\area::where('grupo', $areaModel->grupo)->pluck('id')->map(fn ($id) => (int) $id)->all();
+            }
+
+            $scheduled = \App\Services\AreaScheduleQuery::forMonth($area, $validated['year'], $validated['month'], $poolAreaIds);
+            $scheduledUids = $scheduled->pluck('uid')->all();
+
+            $unscheduled = \App\Services\AreaScheduleQuery::activeEmployees($area, $poolAreaIds)
+                ->reject(fn ($e) => in_array($e->uid, $scheduledUids, true))
+                ->each(fn ($e) => $e->setRelation('programations', new \Illuminate\Database\Eloquent\Collection()));
+            $unscheduled->load('contrato:id,name');
+
+            // Primero el personal propio del área, luego el de las demás; cada bloque por nombre.
+            $employees = $scheduled->concat($unscheduled)
+                ->sortBy(fn ($e) => [(int) $e->area_id === $area ? 0 : 1, mb_strtolower($e->name ?? '')])
+                ->values();
+        } else {
+            $employees = \App\Services\AreaScheduleQuery::forMonth($area, $validated['year'], $validated['month'], $coordinatorAreaIds);
+        }
 
         return response()->json([
             'employees' => $employees,
+            'scheduling_mode' => $areaModel?->scheduling_mode ?? 'fijo',
             'high_season_ranges' => \App\Services\OperatingCalendar::highSeasonRanges(),
         ]);
     }
@@ -162,15 +211,10 @@ class ProgramationsController extends Controller
      * ===========================================
      */
 
-    public function exportMonth(Request $request, int $areaId)
+    public function exportMonth(Request $request, int $area)
     {
-        $this->ensureAreaViewAccess($areaId);
-
-        // Un coordinador ya ve su área completa en pantalla; exportar a Excel queda solo
-        // para los roles que consultan varias áreas (mismo criterio que exportAllAreas).
-        if (auth()->user()->hasRole('coordinator')) {
-            abort(403, 'Los coordinadores no pueden exportar la programación a Excel.');
-        }
+        // ensureAreaViewAccess limita al coordinador a exportar solo su propia área.
+        $this->ensureAreaViewAccess($area);
 
         $validated = $request->validate([
             'year' => 'required|integer',
@@ -179,11 +223,11 @@ class ProgramationsController extends Controller
             'week_start' => 'nullable|date',
         ]);
 
-        $areaModel = area::findOrFail($areaId);
+        $areaModel = area::findOrFail($area);
         $weekStart = $this->normalizeWeekStart($validated['week_start'] ?? null);
         $employees = $weekStart !== null
-            ? \App\Services\AreaScheduleQuery::forRange($areaId, $weekStart, Carbon::parse($weekStart)->addDays(6)->toDateString())
-            : \App\Services\AreaScheduleQuery::forMonth($areaId, $validated['year'], $validated['month']);
+            ? \App\Services\AreaScheduleQuery::forRange($area, $weekStart, Carbon::parse($weekStart)->addDays(6)->toDateString())
+            : \App\Services\AreaScheduleQuery::forMonth($area, $validated['year'], $validated['month']);
 
         $fileName = sprintf(
             'programacion-%s-%s.xlsx',
@@ -198,7 +242,7 @@ class ProgramationsController extends Controller
                 (int) $validated['month'],
                 $areaModel->nombre,
                 highSeasonRanges: \App\Services\OperatingCalendar::highSeasonRanges(),
-                areaId: (int) $areaId,
+                areaId: (int) $area,
                 weekStart: $weekStart,
             ),
             $fileName
@@ -219,7 +263,17 @@ class ProgramationsController extends Controller
     {
         $user = auth()->user();
 
-        if (!$user->hasRole('admin') && !$user->hasRole('aux_admin_th') && !$user->hasRole('aux_th')) {
+        // Admin / TH / nómina exportan todas las áreas; el coordinador, solo las suyas.
+        $areaIds = null;
+        if ($user->hasRole('coordinator') && !$user->hasRole('admin') && !$user->hasRole('aux_admin_th') && !$user->hasRole('aux_th') && !$user->hasRole('admin_nomina')) {
+            $areaIds = $user->coordinatorAreaIds();
+            if (empty($areaIds) && $user->employee?->area_id) {
+                $areaIds = [(int) $user->employee->area_id];
+            }
+            if (empty($areaIds)) {
+                abort(403, 'No tienes áreas asignadas.');
+            }
+        } elseif (!$user->hasRole('admin') && !$user->hasRole('aux_admin_th') && !$user->hasRole('aux_th') && !$user->hasRole('admin_nomina')) {
             abort(403, 'No tienes acceso a la programación de todas las áreas.');
         }
 
@@ -234,7 +288,7 @@ class ProgramationsController extends Controller
         $fileName = sprintf('programacion-todas-las-areas-%s.xlsx', $this->exportPeriodSlug($validated, $weekStart));
 
         return \Maatwebsite\Excel\Facades\Excel::download(
-            new \App\Exports\AllAreasScheduleExport((int) $validated['year'], (int) $validated['month'], $weekStart),
+            new \App\Exports\AllAreasScheduleExport((int) $validated['year'], (int) $validated['month'], $weekStart, $areaIds),
             $fileName
         );
     }
@@ -252,9 +306,9 @@ class ProgramationsController extends Controller
             ? "semana-{$weekStart}"
             : sprintf('%d-%02d', $validated['year'], $validated['month']);
     }
-    public function downloadTemplate(Request $request, int $areaId)
+    public function downloadTemplate(Request $request, int $area)
     {
-        $this->ensureAreaViewAccess($areaId);
+        $this->ensureAreaViewAccess($area);
         $validated = $request->validate([
             'year' => 'required_without:start_date|integer',
             'month' => 'required_without:start_date|integer|min:1|max:12',
@@ -262,13 +316,13 @@ class ProgramationsController extends Controller
             'start_date' => 'nullable|date_format:Y-m-d',
             'days' => 'nullable|required_with:start_date|integer|min:1|max:62',
         ]);
-        $areaModel = area::findOrFail($areaId);
+        $areaModel = area::findOrFail($area);
         $coordinatorAreaIds = [];
         $currentUser = auth()->user();
         if($currentUser->hasRole('coordinator')){
             $coordinatorAreaIds = $currentUser->coordinatorAreaIds();
         }
-        $employees = \App\Services\AreaScheduleQuery::activeEmployees($areaId, $coordinatorAreaIds);
+        $employees = \App\Services\AreaScheduleQuery::activeEmployees($area, $coordinatorAreaIds);
         // El período va siempre de lunes a domingo, igual que en la pantalla.
         $startDate = isset($validated['start_date'])
             ? \Carbon\Carbon::parse($validated['start_date'])->startOfWeek(\Carbon\Carbon::MONDAY)->toDateString()
@@ -292,19 +346,130 @@ class ProgramationsController extends Controller
             $startDate ?? sprintf('%d-%02d', $year, $month),
         );
         return \Maatwebsite\Excel\Facades\Excel::download(
-             new \App\Exports\AreaScheduleTemplateExport(
+             (new \App\Exports\AreaScheduleTemplateExport(
                 $employees,
                 $year,
                 $month,
                 $areaModel->nombre,
                 $areaModel->scheduling_mode,
-                (int) $areaId,
+                (int) $area,
                 $startDate,
                 isset($validated['days']) ? (int) $validated['days'] : null,
-             ),
+             ))->withExtraAreas($coordinatorAreaIds),
              $fileName
         );
     }
+    /**
+     * Descarga la plantilla de programación para un grupo completo (una hoja por área).
+     */
+    public function downloadGroupTemplate(Request $request, string $grupo)
+    {
+        $user = auth()->user();
+        $canSeeAll = $user->hasRole('admin') || $user->hasRole('admin_nomina')
+            || $user->hasRole('aux_th') || $user->hasRole('aux_admin_th');
+        // Coordinadores solo pueden descargar grupos a los que pertenece al menos una de sus áreas.
+        if (!$canSeeAll && $user->hasRole('coordinator')) {
+            $coordinatorAreaIds = $user->coordinatorAreaIds();
+            $hasAreaInGroup = \App\Models\area::where('grupo', $grupo)
+                ->whereIn('id', $coordinatorAreaIds)->exists();
+            if (!$hasAreaInGroup) abort(403);
+        } elseif (!$canSeeAll) {
+            abort(403);
+        }
+
+        $validated = $request->validate([
+            'year'       => 'required_without:start_date|integer',
+            'month'      => 'required_without:start_date|integer|min:1|max:12',
+            'start_date' => 'nullable|date_format:Y-m-d',
+            'days'       => 'nullable|required_with:start_date|integer|min:1|max:62',
+        ]);
+
+        $startDate = isset($validated['start_date'])
+            ? \Carbon\Carbon::parse($validated['start_date'])->startOfWeek(\Carbon\Carbon::MONDAY)->toDateString()
+            : null;
+        $year  = $startDate ? (int) substr($startDate, 0, 4) : (int) $validated['year'];
+        $month = $startDate ? (int) substr($startDate, 5, 2) : (int) $validated['month'];
+
+        $fileName = sprintf('plantilla-grupo-%s-%s.xlsx',
+            \Illuminate\Support\Str::slug($grupo),
+            $startDate ?? sprintf('%d-%02d', $year, $month),
+        );
+
+        return \Maatwebsite\Excel\Facades\Excel::download(
+            new \App\Exports\GroupScheduleTemplateExport(
+                $grupo, $year, $month, $startDate,
+                isset($validated['days']) ? (int) $validated['days'] : null,
+                // Coordinador: solo sus áreas, y en cada una el personal de todas ellas.
+                (!$canSeeAll && $user->hasRole('coordinator')) ? $user->coordinatorAreaIds() : [],
+            ),
+            $fileName,
+        );
+    }
+
+    /**
+     * Importa la plantilla de grupo: procesa cada hoja como si fuera el área cuyo nombre coincide.
+     */
+    public function uploadGroupTemplate(Request $request, string $grupo)
+    {
+        $user = auth()->user();
+        $canSeeAll = $user->hasRole('admin') || $user->hasRole('admin_nomina')
+            || $user->hasRole('aux_th') || $user->hasRole('aux_admin_th');
+        $coordinatorAreaIds = (!$canSeeAll && $user->hasRole('coordinator'))
+            ? $user->coordinatorAreaIds() : [];
+
+        // Áreas del grupo que el usuario puede programar
+        $groupAreas = \App\Models\area::where('grupo', $grupo)->orderBy('nombre')->get();
+        if (!$canSeeAll) {
+            $groupAreas = $groupAreas->filter(fn ($a) => in_array($a->id, $coordinatorAreaIds, true));
+            if ($groupAreas->isEmpty()) abort(403);
+        }
+
+        $request->validate([
+            'file'  => 'required|file|mimes:xlsx',
+            'year'  => 'required|integer',
+            'month' => 'required|integer|min:1|max:12',
+        ]);
+
+        // Mapa nombre-de-hoja → área (coincidencia por nombre, insensible a mayúsculas/tildes)
+        $areasByName = $groupAreas->keyBy(fn ($a) => mb_strtolower(trim($a->nombre)));
+
+        $file = $request->file('file');
+
+        $import = new \App\Imports\GroupScheduleTemplateImport(
+            $grupo,
+            (int) $request->year,
+            (int) $request->month,
+            $coordinatorAreaIds,
+        );
+
+        try {
+            \Maatwebsite\Excel\Facades\Excel::import($import, $file->getRealPath(), null, \Maatwebsite\Excel\Excel::XLSX);
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            return response()->json([
+                'message' => 'El archivo tiene errores.',
+                'errors'  => \Illuminate\Support\Arr::flatten($e->errors()),
+            ], 422);
+        } catch (\Throwable $e) {
+            report($e);
+            return response()->json(['message' => 'Error inesperado al procesar el archivo: ' . $e->getMessage()], 500);
+        }
+
+        if ($import->hasErrors()) {
+            return response()->json([
+                'message' => 'El archivo tiene errores y no se creó nada. Corrígelos y vuelve a subirlo.',
+                'errors'  => $import->getErrors(),
+                'issues'  => $import->getStaffingIssues(),
+            ], 422);
+        }
+
+        $totalCreated  = $import->getTotalCreated();
+        $totalAbsences = $import->getTotalAbsences();
+
+        return response()->json([
+            'message' => "Plantilla de grupo importada: {$totalCreated} programación(es) y {$totalAbsences} ausencia(s) creadas como borrador.",
+        ]);
+    }
+
     /**
      * ============================
      *
@@ -1204,10 +1369,10 @@ class ProgramationsController extends Controller
             'currentRouteName' => 'areas',
         ]);
     }
-    public function uploadTemplate(Request $request, int $areaId )
+    public function uploadTemplate(Request $request, int $area)
     {
-        $this->ensureAreaAcces($areaId);
-        $validated = $request->validate([ 
+        $this->ensureAreaAcces($area);
+        $validated = $request->validate([
             'file' => 'required|file|mimes:xlsx',
             'year' => 'required|integer',
             'month' => 'required|integer|min:1|max:12',
@@ -1215,17 +1380,17 @@ class ProgramationsController extends Controller
             'calendar_id' => [
                 'nullable',
                 'integer',
-                \Illuminate\Validation\Rule::exists('calendars', 'id')->where('area_id', $areaId),
+                \Illuminate\Validation\Rule::exists('calendars', 'id')->where('area_id', $area),
             ],
             // Áreas fijas legacy (plantillas viejas con Apertura/Normal/Cierre): el horario de cada turno se sigue aceptando por retrocompatibilidad.
             'shift_calendars' => ['nullable', 'array'],
-            'shift_calendars.*' => ['nullable', 'integer', \Illuminate\Validation\Rule::exists('calendars', 'id')->where('area_id', $areaId)],
+            'shift_calendars.*' => ['nullable', 'integer', \Illuminate\Validation\Rule::exists('calendars', 'id')->where('area_id', $area)],
         ]);
-        $areaModel = area::findOrFail($areaId);
+        $areaModel = area::findOrFail($area);
         $currentUser = auth()->user();
         $coordinatorAreaIds = $currentUser->hasRole('coordinator') ? $currentUser->coordinatorAreaIds() : [];
         $import = new \App\Imports\AreaScheduleTemplateImport(
-            $areaId,
+            $area,
             (int) $validated['year'],
             (int) $validated['month'],
             $areaModel->scheduling_mode,
@@ -1270,11 +1435,53 @@ class ProgramationsController extends Controller
         ]);
     }
 
-    public function confirmTemplateDraft(Request  $request , int $areaId)
+    public function confirmGroupDraft(Request $request, string $grupo)
     {
-        $this->ensureAreaAcces($areaId);
+        $user = auth()->user();
+        $canSeeAll = $user->hasRole('admin') || $user->hasRole('admin_nomina')
+            || $user->hasRole('aux_th') || $user->hasRole('aux_admin_th');
+        $coordinatorAreaIds = (!$canSeeAll && $user->hasRole('coordinator')) ? $user->coordinatorAreaIds() : [];
 
-        $uploaded = \App\Models\Programations::where('area_id', $areaId)
+        $areaIds = area::where('grupo', $grupo)->pluck('id');
+        if (!$canSeeAll) {
+            $areaIds = $areaIds->intersect($coordinatorAreaIds);
+            if ($areaIds->isEmpty()) abort(403);
+        }
+
+        $updated = \App\Models\Programations::whereIn('area_id', $areaIds)
+            ->where('status', 'Borrador')
+            ->where('group_code', 'plantilla-excel')
+            ->update(['status' => 'Programado']);
+
+        return response()->json(['message' => "Se confirmaron {$updated} turno(s) del grupo {$grupo}.", 'updated' => $updated]);
+    }
+
+    public function discardGroupDraft(Request $request, string $grupo)
+    {
+        $user = auth()->user();
+        $canSeeAll = $user->hasRole('admin') || $user->hasRole('admin_nomina')
+            || $user->hasRole('aux_th') || $user->hasRole('aux_admin_th');
+        $coordinatorAreaIds = (!$canSeeAll && $user->hasRole('coordinator')) ? $user->coordinatorAreaIds() : [];
+
+        $areaIds = area::where('grupo', $grupo)->pluck('id');
+        if (!$canSeeAll) {
+            $areaIds = $areaIds->intersect($coordinatorAreaIds);
+            if ($areaIds->isEmpty()) abort(403);
+        }
+
+        $deleted = \App\Models\Programations::whereIn('area_id', $areaIds)
+            ->where('status', 'Borrador')
+            ->where('group_code', 'plantilla-excel')
+            ->delete();
+
+        return response()->json(['message' => "Se descartaron {$deleted} turno(s) del grupo {$grupo}.", 'deleted' => $deleted]);
+    }
+
+    public function confirmTemplateDraft(Request  $request , int $area)
+    {
+        $this->ensureAreaAcces($area);
+
+        $uploaded = \App\Models\Programations::where('area_id', $area)
         ->where('status', 'Borrador')
         ->where('group_code', 'plantilla-excel')
         ->update(['status' => 'Programado'] );
@@ -1284,11 +1491,11 @@ class ProgramationsController extends Controller
             'updated' => $uploaded,
         ]);
     }
-    public function discardTemplateDraft(Request $request , int $areaId)
+    public function discardTemplateDraft(Request $request , int $area)
     {
-        $this->ensureAreaAcces($areaId);
+        $this->ensureAreaAcces($area);
 
-        $deleted = \App\Models\Programations::where('area_id' , $areaId)
+        $deleted = \App\Models\Programations::where('area_id' , $area)
         ->where('status', 'Borrador')
         ->where('group_code', 'plantilla-excel')
         ->delete();

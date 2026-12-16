@@ -30,20 +30,24 @@ class ConsolidationEngineTest extends TestCase
 
         // 1. Crear el registro de Área (Necesario para 'area_id' = 1)
         DB::table('areas')->insert([
-            'id'          => 1, 
-            'nombre'      => 'Area de Test', 
-            'descripcion' => 'Area para pruebas unitarias.',
-            'created_at'  => now(),
-            'updated_at'  => now(),
+            'id'           => 1,
+            'nombre'       => 'Area de Test',
+            'descripcion'  => 'Area para pruebas unitarias.',
+            // centro_costo es NOT NULL desde que se añadió a la tabla.
+            'centro_costo' => 'CC-TEST',
+            'created_at'   => now(),
+            'updated_at'   => now(),
         ]);
         
         // 2. Crear los registros de Empleados
         $employeeUids = ['E1', 'E2', 'E3', 'E4', 'E5', 'E6', 'E7'];
         foreach ($employeeUids as $uid) {
             DB::table('employees')->insert([
-                'uid'       => $uid,
-                'area_id'   => 1, 
-                'name'      => 'Test Employee ' . $uid,
+                'uid'        => $uid,
+                'area_id'    => 1,
+                // La columna `name` se dividió en nombres/apellidos.
+                'nombres'    => 'Test',
+                'apellidos'  => 'Employee ' . $uid,
                 'created_at' => now(),
                 'updated_at' => now(),
             ]);
@@ -81,9 +85,19 @@ class ConsolidationEngineTest extends TestCase
         int $calendarId,
         array $days
     ) {
+        // $days son números ISO de día (1=lunes … 7=domingo): es el formato que
+        // compara ScheduleResolver::getDailySchedule() y el que se guarda en
+        // producción. Con etiquetas de texto la programación nunca casa y la
+        // consolidación devuelve 0 horas.
+        // `type` (turno D/N) es NOT NULL desde que se añadió a la tabla. Se
+        // deriva del calendario para que coincida con su shift_type:
+        // el calendario 1 es diurno y el 2 nocturno (ver setUp).
+        $shiftType = calendars::find($calendarId)?->shift_type ?? 'D';
+
         return Programations::create([
             'employee_uid'   => $uid,
             'area_id'        => 1,
+            'type'           => $shiftType,
             'status'         => 'Programado',
             'frequency'      => 'monthly',
             'group_code'     => 'TEST',
@@ -112,7 +126,7 @@ class ConsolidationEngineTest extends TestCase
     public function test_diurnal_simple_shift()
     {
         $uid = "E1";
-        $this->createProgramation($uid, Carbon::parse("2025-12-01"), Carbon::parse("2025-12-07"), 1, ['lun']);
+        $this->createProgramation($uid, Carbon::parse("2025-12-01"), Carbon::parse("2025-12-07"), 1, [1]);
         $this->createMark($uid, "2025-12-01 08:00:00");
         $this->createMark($uid, "2025-12-01 17:00:00");
         $data = $this->engine->consolidate($uid, Carbon::parse("2025-12-01"), Carbon::parse("2025-12-01"));
@@ -122,7 +136,7 @@ class ConsolidationEngineTest extends TestCase
     public function test_diurnal_late_exit_extras()
     {
         $uid = "E2";
-        $this->createProgramation($uid, Carbon::parse("2025-12-01"), Carbon::parse("2025-12-07"), 1, ['lun']);
+        $this->createProgramation($uid, Carbon::parse("2025-12-01"), Carbon::parse("2025-12-07"), 1, [1]);
         $this->createMark($uid, "2025-12-01 08:00:00");
         $this->createMark($uid, "2025-12-01 20:00:00");
         $data = $this->engine->consolidate($uid, Carbon::parse("2025-12-01"), Carbon::parse("2025-12-01"));
@@ -138,15 +152,13 @@ class ConsolidationEngineTest extends TestCase
     {
         $uid = "E3";
         // Programado Sábado (Día 1)
-        $this->createProgramation($uid, Carbon::parse("2025-12-06"), Carbon::parse("2025-12-06"), 1, ['sab']);
+        $this->createProgramation($uid, Carbon::parse("2025-12-06"), Carbon::parse("2025-12-06"), 1, [6]);
         // Marcas de 18:00 Sáb a 02:00 Dom
         $this->createMark($uid, "2025-12-06 18:00:00");
         $this->createMark($uid, "2025-12-07 02:00:00");
         
         // Consolidación en el rango Sábado a Domingo
         $data = $this->engine->consolidate($uid, Carbon::parse("2025-12-06"), Carbon::parse("2025-12-07"));
-
-        dd($data); // DEBUG: Ver estructura completa de $data
 
         // Definimos las categorías donde deberían caer las 8 horas (Extra Diurna, Nocturna, Festiva)
         $categories_to_check = [
@@ -173,7 +185,7 @@ class ConsolidationEngineTest extends TestCase
     public function test_nocturnal_regular_shift()
     {
         $uid = "E4";
-        $this->createProgramation($uid, Carbon::parse("2025-12-01"), Carbon::parse("2025-12-07"), 2, ['lun']);
+        $this->createProgramation($uid, Carbon::parse("2025-12-01"), Carbon::parse("2025-12-07"), 2, [1]);
         $this->createMark($uid, "2025-12-01 18:00:00");
         $this->createMark($uid, "2025-12-02 06:00:00");
         $data = $this->engine->consolidate($uid, Carbon::parse("2025-12-01"), Carbon::parse("2025-12-02"));
@@ -185,7 +197,7 @@ class ConsolidationEngineTest extends TestCase
     public function test_nocturnal_early_entry()
     {
         $uid = "E5";
-        $this->createProgramation($uid, Carbon::parse("2025-12-01"), Carbon::parse("2025-12-07"), 2, ['lun']);
+        $this->createProgramation($uid, Carbon::parse("2025-12-01"), Carbon::parse("2025-12-07"), 2, [1]);
         // Entrada 16:00 (2 horas antes del inicio programado 18:00)
         $this->createMark($uid, "2025-12-01 16:00:00");
         $this->createMark($uid, "2025-12-02 06:00:00");
@@ -197,7 +209,7 @@ class ConsolidationEngineTest extends TestCase
     public function test_nocturnal_cross_to_sunday()
     {
         $uid = "E6";
-        $this->createProgramation($uid, Carbon::parse("2025-12-06"), Carbon::parse("2025-12-06"), 2, ['sab']);
+        $this->createProgramation($uid, Carbon::parse("2025-12-06"), Carbon::parse("2025-12-06"), 2, [6]);
         // 18:00 Sáb a 06:00 Dom
         $this->createMark($uid, "2025-12-06 18:00:00");
         $this->createMark($uid, "2025-12-07 06:00:00");

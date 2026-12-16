@@ -1,6 +1,6 @@
 import { Link, usePage } from '@inertiajs/react';
 import axios from 'axios';
-import { Plus, Search } from 'lucide-react';
+import { ChevronDown, ChevronUp, Plus, Search } from 'lucide-react';
 import { useState } from 'react';
 import CreateAreaModal from './CreateAreaModal';
 
@@ -13,11 +13,14 @@ interface HighSeasonRange {
    TIPOS LOCALES
 ========================= */
 
+const GRUPO_ORDER = ['Atracciones', 'Alimentos', 'Mantenimiento', 'Administración', 'Seguridad'];
+
 interface Area {
     id: number;
     nombre: string;
     descripcion: string | null;
     centro_costo: string;
+    grupo: string | null;
     total: number;
     activos: number;
     inactivos: number;
@@ -52,6 +55,10 @@ export default function Index({
 }: Props) {
     const [showCreate, setShowCreate] = useState(false);
     const [search, setSearch] = useState('');
+    const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(new Set());
+
+    const toggleGroup = (grupo: string) =>
+        setCollapsedGroups((prev) => { const n = new Set(prev); n.has(grupo) ? n.delete(grupo) : n.add(grupo); return n; });
     const { flash, auth } = usePage().props as unknown as { flash?: { success?: string }; auth?: { user?: { permissions?: string[] } } };
     const canManageAreas = auth?.user?.permissions?.includes('areas.gestionar') ?? false;
 
@@ -151,36 +158,71 @@ export default function Index({
                 />
             </div>
 
-            <div className="grid grid-cols-1 gap-6 md:grid-cols-3">
-                {areas.filter((a) => a.nombre.toLowerCase().includes(search.toLowerCase()) || (a.centro_costo ?? '').toLowerCase().includes(search.toLowerCase())).map((area) => (
-                    <Link
-                        key={area.id}
-                        href={route('areas.show', area.id)}
-                        className="rounded-xl border border-[#a81c24] bg-white p-6 shadow transition hover:shadow-md"
-                    >
-                        <h3 className="text-lg font-bold">{area.nombre}</h3>
-
-                        <p className="mt-1 text-sm text-gray-500">{area.descripcion || 'Sin descripción'}</p>
-
-                        <div className="mt-6 grid grid-cols-3 text-center">
-                            <div>
-                                <p className="text-xl font-bold">{area.total}</p>
-                                <span className="text-xs text-gray-500">Total</span>
-                            </div>
-
-                            <div className="text-green-600">
-                                <p className="text-xl font-bold">{area.activos}</p>
-                                <span className="text-xs">Activos</span>
-                            </div>
-
-                            <div className="text-red-600">
-                                <p className="text-xl font-bold">{area.inactivos}</p>
-                                <span className="text-xs">Inactivos</span>
-                            </div>
-                        </div>
-                    </Link>
-                ))}
-            </div>
+            {(() => {
+                const filtered = areas.filter((a) =>
+                    a.nombre.toLowerCase().includes(search.toLowerCase()) ||
+                    (a.centro_costo ?? '').toLowerCase().includes(search.toLowerCase())
+                );
+                const grouped = new Map<string, Area[]>();
+                for (const area of filtered) {
+                    const g = area.grupo ?? 'Sin grupo';
+                    if (!grouped.has(g)) grouped.set(g, []);
+                    grouped.get(g)!.push(area);
+                }
+                const sortedGroups = [...grouped.keys()].sort((a, b) => {
+                    const ia = GRUPO_ORDER.indexOf(a);
+                    const ib = GRUPO_ORDER.indexOf(b);
+                    if (ia === -1 && ib === -1) return a.localeCompare(b);
+                    if (ia === -1) return 1;
+                    if (ib === -1) return -1;
+                    return ia - ib;
+                });
+                return sortedGroups.map((grupo) => {
+                    const isCollapsed = collapsedGroups.has(grupo);
+                    const count = grouped.get(grupo)!.length;
+                    return (
+                    <div key={grupo} className="mb-8">
+                        <button
+                            onClick={() => toggleGroup(grupo)}
+                            className="mb-4 flex w-full items-center gap-3 text-left"
+                        >
+                            {isCollapsed
+                                ? <ChevronDown className="h-4 w-4 text-gray-400 shrink-0" />
+                                : <ChevronUp className="h-4 w-4 text-gray-400 shrink-0" />}
+                            <span className="text-xs font-bold tracking-widest text-gray-400 uppercase">{grupo}</span>
+                            <div className="flex-1 border-t border-gray-200" />
+                            <span className="text-xs text-gray-400">{count} área{count !== 1 ? 's' : ''}</span>
+                        </button>
+                        {!isCollapsed && <div className="grid grid-cols-1 gap-6 md:grid-cols-3">
+                            {grouped.get(grupo)!.map((area) => (
+                                <Link
+                                    key={area.id}
+                                    href={route('areas.show', area.id)}
+                                    className="rounded-xl border border-[#a81c24] bg-white p-6 shadow transition hover:shadow-md"
+                                >
+                                    <h3 className="text-lg font-bold">{area.nombre}</h3>
+                                    <p className="mt-1 text-sm text-gray-500">{area.descripcion || 'Sin descripción'}</p>
+                                    <div className="mt-6 grid grid-cols-3 text-center">
+                                        <div>
+                                            <p className="text-xl font-bold">{area.total}</p>
+                                            <span className="text-xs text-gray-500">Total</span>
+                                        </div>
+                                        <div className="text-green-600">
+                                            <p className="text-xl font-bold">{area.activos}</p>
+                                            <span className="text-xs">Activos</span>
+                                        </div>
+                                        <div className="text-red-600">
+                                            <p className="text-xl font-bold">{area.inactivos}</p>
+                                            <span className="text-xs">Inactivos</span>
+                                        </div>
+                                    </div>
+                                </Link>
+                            ))}
+                        </div>}
+                    </div>
+                );
+                });
+            })()}
 
             <CreateAreaModal show={showCreate} eligibleEmployees={eligibleEmployees} onClose={() => setShowCreate(false)} />
         </div>

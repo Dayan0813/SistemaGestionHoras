@@ -70,23 +70,36 @@ export default function ShiftPickerPopover({
                     </div>
                 )}
                 <p className="mb-1 text-[10px] font-semibold text-gray-400 uppercase tracking-wide">Turno</p>
-                <div className="flex gap-1.5">
-                    {calendars.map((cal) => (
-                        <button
-                            key={cal.id}
-                            title={shiftLabel(cal)}
-                            onClick={() => onPick(cal.id)}
-                            className={`flex h-8 w-8 items-center justify-center rounded text-xs font-bold text-white hover:opacity-80 ${shiftColor(cal.shift_type).badge}`}
-                        >
-                            {shiftBadgeLetter(cal)}
-                        </button>
-                    ))}
+                <div className="flex flex-col gap-1">
+                    {calendars.map((cal) => {
+                        // Inferir diurno/nocturno por hora de entrada si shift_type no está definido
+                        const entryHour = cal.hora_entrada ? parseInt(cal.hora_entrada.slice(0, 2), 10) : 6;
+                        const isNight = cal.shift_type === 'N' || (cal.shift_type == null && (entryHour >= 18 || entryHour < 6));
+                        const colors = isNight
+                            ? 'bg-slate-700 hover:bg-slate-600'
+                            : 'bg-[#95c020] hover:bg-[#7ea018]';
+                        const letter = isNight ? 'N' : 'D';
+                        return (
+                            <button
+                                key={cal.id}
+                                title={shiftLabel(cal)}
+                                onClick={() => onPick(cal.id)}
+                                className={`flex items-center gap-2 rounded px-2 py-1.5 text-left text-white ${colors}`}
+                            >
+                                <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-white/25 text-[10px] font-bold">
+                                    {letter}
+                                </span>
+                                <span className="text-xs font-semibold">{shiftLabel(cal)}</span>
+                            </button>
+                        );
+                    })}
                     <button
                         title="Sin asignar"
                         onClick={onClear}
-                        className="flex h-8 w-8 items-center justify-center rounded border border-gray-300 text-gray-400 hover:bg-gray-50"
+                        className="flex items-center gap-2 rounded border border-gray-300 px-2 py-1.5 text-xs text-gray-500 hover:bg-gray-50"
                     >
                         <X size={13} />
+                        <span>Sin turno</span>
                     </button>
                 </div>
             </div>

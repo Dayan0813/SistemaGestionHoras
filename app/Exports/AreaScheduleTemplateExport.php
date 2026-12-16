@@ -70,6 +70,8 @@ public function __construct(
     // Período a programar (Desde + Duración de la pantalla). Sin él, el mes $year-$month completo.
     ?string $startDate = null,
     ?int $days = null,
+    // Título de hoja personalizado (≤31 chars). Si es null se genera automáticamente.
+    private ?string $sheetTitle = null,
 ) {
     $from = $startDate !== null ? Carbon::parse($startDate)->startOfDay() : Carbon::create($this->year, $this->month, 1);
     $count = $startDate !== null && $days !== null ? $days : $from->daysInMonth;
@@ -88,6 +90,54 @@ public function __construct(
     $this->minStaffByType = $this->areaId ? OperatingCalendar::minStaffForArea($this->areaId) : [];
     $this->minStaffByPosition = $this->areaId ? OperatingCalendar::minStaffByPositionForArea($this->areaId) : [];
     $this->highSeasonRanges = OperatingCalendar::highSeasonRanges();
+}
+
+/** Otras áreas (p. ej. las del coordinador) cuyos horarios también se ofrecen en la lista. */
+private array $extraAreaIds = [];
+
+public function withExtraAreas(array $areaIds): static
+{
+    $this->extraAreaIds = array_map('intval', $areaIds);
+    return $this;
+}
+
+/**
+ * Horarios "HH:MM-HH:MM" de esta área y de las áreas extra, sin repetir, ordenados por hora.
+ * Al importar, si el horario elegido no existe en el área se crea allí automáticamente.
+ */
+private function shiftLabels(): Collection
+{
+    $areaIds = array_unique(array_merge([$this->areaId], $this->extraAreaIds));
+    return \App\Models\calendars::whereIn('area_id', $areaIds)
+        ->where('is_custom', false)
+        ->orderBy('hora_entrada')->orderBy('hora_salida')
+        ->get()
+        ->map(fn ($c) => substr($c->hora_entrada, 0, 5) . '-' . substr($c->hora_salida, 0, 5))
+        ->unique()
+        ->values();
+}
+
+/**
+ * Escribe la lista de horarios en una columna oculta de la hoja y devuelve su rango absoluto
+ * (sin límite de 255 caracteres de las listas escritas en línea). $withAbsences agrega
+ * D/VAC/INC (plantilla fija). Null si no hay nada que ofrecer.
+ */
+private function writeShiftList(Worksheet $sheet, int $col, bool $withAbsences): ?string
+{
+    $options = $this->shiftLabels();
+    if ($withAbsences) {
+        $options = $options->concat(['D', 'VAC', 'INC'])->unique()->values();
+    }
+    if ($options->isEmpty()) {
+        return null;
+    }
+    $letter = Coordinate::stringFromColumnIndex($col);
+    foreach ($options as $i => $option) {
+        $sheet->setCellValue($letter . ($i + 1), $option);
+    }
+    $sheet->getColumnDimension($letter)->setVisible(false);
+
+    return "\${$letter}\$1:\${$letter}\$" . $options->count();
 }
 
 /** Fila "Personal requerido" (solo áreas variables); null en áreas fijas. */
@@ -154,6 +204,9 @@ public static function employeeLabel(Employee $employee): string
 
 public function title(): string
 {
+    if ($this->sheetTitle !== null) {
+        return substr($this->sheetTitle, 0, 31);
+    }
     return substr(sprintf('Plantilla %s %s', $this->areaName, $this->dates[0]->format('d-m-Y')), 0, 31);
 }
 
@@ -321,6 +374,96 @@ private function variableRows(): array
     ];
  }
 
+ /**
+  * Aplica solo los dropdowns de esta área en la hoja de un grupo, con offset de fila.
+  * $startRow es la primera fila del bloque de esta área en la hoja compartida.
+  */
+ /**
+  * Aplica dropdowns de horario y empleados para esta área en la hoja del grupo.
+  * $startRow es la primera fila del bloque de esta área en la hoja compartida.
+  * $listBaseCol es la columna de inicio donde se escriben las listas auxiliares
+  * (cada área necesita su propio rango para no pisar a las otras).
+  */
+ public function applyAreaStyles(Worksheet $sheet, int $startRow, int $listBaseCol = 1024): void
+ {
+    $firstDataRow = $startRow + $this->firstDataRow() - 1;
+
+    if ($this->isVariable) {
+        $totalPositionRows = $this->workPositions->sum(fn ($p) => $this->positionRowCount($p->id));
+        $lastPositionRow = $firstDataRow + $totalPositionRows - 1;
+
+        // Dropdown horario columna C (horarios de todas las áreas del coordinador)
+        if ($this->workPositions->isNotEmpty()) {
+            $shiftList = $this->writeShiftList($sheet, $listBaseCol + 1, false);
+            if ($shiftList !== null) {
+                $this->applyListValidation($sheet,
+                    "C{$firstDataRow}:C{$lastPositionRow}",
+                    $shiftList,
+                    'Elige el horario que aplica a este puesto.',
+                    'Selecciona un horario de la lista.');
+            }
+        }
+
+        // Dropdown empleados: escribir lista en columna $listBaseCol de la misma hoja
+        $listRef = $this->employees->isNotEmpty() ? $this->writeEmployeeList($sheet, $listBaseCol) : null;
+        if ($this->workPositions->isNotEmpty() && $listRef !== null) {
+
+            $validation = new DataValidation();
+            $validation->setType(DataValidation::TYPE_LIST);
+            $validation->setAllowBlank(true);
+            $validation->setShowDropDown(true);
+            $validation->setShowInputMessage(true);
+            $validation->setPromptTitle('Empleado');
+            $validation->setPrompt('Elige el empleado que cubre este puesto.');
+            $validation->setShowErrorMessage(false);
+            $validation->setFormula1($listRef);
+
+            $dayCount = count($this->dates);
+            for ($row = $firstDataRow; $row <= $lastPositionRow; $row++) {
+                for ($col = 4; $col <= 3 + $dayCount; $col++) {
+                    $address = Coordinate::stringFromColumnIndex($col) . $row;
+                    $cellValidation = clone $validation;
+                    $cellValidation->setFormula1($listRef);
+                    $sheet->getCell($address)->setDataValidation($cellValidation);
+                }
+            }
+        }
+
+        // Fila DESCANSOS del bloque: va después de los puestos y una fila vacía.
+        // Cada celda de día = empleado que descansa ese día (misma lista de empleados).
+        $descRow = $lastPositionRow + 2;
+        if (trim((string) $sheet->getCell("B{$descRow}")->getValue()) === self::DESCANSOS_MARKER) {
+            if ($listRef !== null) {
+                $restValidation = new DataValidation();
+                $restValidation->setType(DataValidation::TYPE_LIST);
+                $restValidation->setAllowBlank(true);
+                $restValidation->setShowDropDown(true);
+                $restValidation->setShowInputMessage(true);
+                $restValidation->setPromptTitle('Descanso');
+                $restValidation->setPrompt('Elige el empleado que descansa ese día.');
+                $restValidation->setShowErrorMessage(false);
+                $restValidation->setFormula1($listRef);
+                for ($col = 4; $col <= 3 + count($this->dates); $col++) {
+                    $sheet->getCell(Coordinate::stringFromColumnIndex($col) . $descRow)->setDataValidation(clone $restValidation);
+                }
+            }
+        }
+    } else {
+        // Área fija: dropdown horario en celdas de días (columnas D en adelante)
+        if ($this->employees->isNotEmpty()) {
+            $lastEmpRow = $firstDataRow + $this->employees->count() - 1;
+            $shiftOptions = $this->writeShiftList($sheet, $listBaseCol + 1, true);
+            $this->applyListValidation(
+                $sheet,
+                $this->fixedDayRange($firstDataRow, $lastEmpRow),
+                $shiftOptions,
+                'Elige el horario del turno o D=Descansa, VAC=Vacaciones, INC=Incapacidad.',
+                'Selecciona un horario válido, D, VAC o INC.',
+            );
+        }
+    }
+ }
+
  private function styleFixed(Worksheet $sheet): void
  {
     // Plantilla fija: A=Cédula, B=Nombre, C=Días descanso, D...=días del período
@@ -370,7 +513,7 @@ private function variableRows(): array
 
     // Lista desplegable para celdas de días (D en adelante): horarios reales + D/VAC/INC
     if ($this->employees->isNotEmpty()) {
-        $shiftOptions = $this->fixedShiftOptions();
+        $shiftOptions = $this->writeShiftList($sheet, 1027, true);
         $firstEmpRow  = $this->firstDataRow();
         $lastEmpRow   = $firstEmpRow + $this->employees->count() - 1;
         $this->applyListValidation(
@@ -383,27 +526,6 @@ private function variableRows(): array
     }
  }
 
- /** Lista desplegable para celdas de días en áreas fijas: horarios reales del área + D/VAC/INC. */
- private function fixedShiftOptions(): string
- {
-    $calendarModel = \App\Models\calendars::where('area_id', $this->areaId)
-        ->where('is_custom', false)
-        ->orderBy('hora_entrada')
-        ->get();
-
-    $options = $calendarModel->map(fn ($cal) =>
-        substr($cal->hora_entrada, 0, 5) . '-' . substr($cal->hora_salida, 0, 5)
-    )->push('D', 'VAC', 'INC')->unique()->values()->toArray();
-
-    $inline = '"' . implode(',', $options) . '"';
-    // Excel limita la fórmula inline a 255 caracteres; si se supera, guardar en hoja oculta.
-    if (strlen($inline) <= 255) {
-        return $inline;
-    }
-
-    $spreadsheet = null; // se resuelve en styleFixed — devolvemos inline truncado como fallback
-    return $inline;
- }
 
  /** Encabezados de día coloreados para la plantilla fija (columnas desde D=4). */
  private function colorFixedDayHeaders(Worksheet $sheet, int $row): void
@@ -466,17 +588,13 @@ private function variableRows(): array
     $this->wrapConventionRow($sheet, $lastDataRow, 'B',
         max(28, $longestPosition) + 4 + 14 + max(18, $longestEmployee + 4) * $dayCount);
 
-    // Lista desplegable columna C (Horario) para filas de puestos
+    // Lista desplegable columna C (Horario): horarios de todas las áreas del coordinador
     if ($this->workPositions->isNotEmpty()) {
-        $calendarModel = \App\Models\calendars::where('area_id', $this->areaId)
-            ->where('is_custom', false)->orderBy('hora_entrada')->get();
-        $shiftOpts = $calendarModel->map(fn ($c) =>
-            substr($c->hora_entrada, 0, 5) . '-' . substr($c->hora_salida, 0, 5)
-        )->implode(',');
-        if ($shiftOpts !== '') {
+        $shiftList = $this->writeShiftList($sheet, 1027, false);
+        if ($shiftList !== null) {
             $this->applyListValidation($sheet,
                 "C{$firstPositionRow}:C{$lastPositionRow}",
-                '"' . $shiftOpts . '"',
+                $shiftList,
                 'Elige el horario que aplica a este puesto.',
                 'Selecciona un horario de la lista.');
         }
@@ -516,35 +634,24 @@ private function variableRows(): array
 
     if ($this->employees->isEmpty()) return;
 
-    // Rango nombrado EmpleadosLista (creado por addEmployeeDropdowns, o se crea aquí si no existe)
+    // EmpleadosLista ya fue creado por addEmployeeDropdowns en la misma hoja
     $spreadsheet = $sheet->getParent();
-    if ($spreadsheet->getNamedRange('EmpleadosLista') === null) {
-        $hiddenSheet = $spreadsheet->getSheetByName('EmpleadosArea') ?? $spreadsheet->createSheet();
-        $hiddenSheet->setTitle('EmpleadosArea');
-        $labels = $this->employees->map(fn ($e) => self::employeeLabel($e))
-            ->sortBy(fn ($l) => mb_strtolower($l))->values();
-        foreach ($labels as $i => $label) {
-            $hiddenSheet->setCellValue('A' . ($i + 1), $label);
-        }
-        $hiddenSheet->setSheetState(Worksheet::SHEETSTATE_HIDDEN);
-        $count = $labels->count();
-        $spreadsheet->addNamedRange(new NamedRange('EmpleadosLista', $hiddenSheet, "\$A\$1:\$A\${$count}"));
-        $this->employeeListRef = "EmpleadosArea!\$A\$1:\$A\${$count}";
-    }
 
     // Dropdown de empleados en cada celda de día (D en adelante)
     $validation = new DataValidation();
     $validation->setType(DataValidation::TYPE_LIST);
     $validation->setAllowBlank(true);
-    $validation->setShowDropDown(true); // true → writer escribe showDropDown="0" → muestra flecha
+    $validation->setShowDropDown(true);
     $validation->setShowInputMessage(true);
     $validation->setShowErrorMessage(false);
     $validation->setPrompt('Elige el empleado que descansa ese día.');
     $validation->setFormula1($this->employeeListRef);
 
     for ($col = 4; $col <= 3 + $this->dayCount(); $col++) {
-        $sheet->getCell(Coordinate::stringFromColumnIndex($col) . $descRow)
-            ->setDataValidation(clone $validation);
+        $address = Coordinate::stringFromColumnIndex($col) . $descRow;
+        $cellValidation = clone $validation;
+        $cellValidation->setFormula1($this->employeeListRef);
+        $sheet->getCell($address)->setDataValidation($cellValidation);
     }
  }
 
@@ -567,13 +674,32 @@ private function variableRows(): array
     return "D{$firstRow}:{$lastColumn}{$lastRow}";
  }
 
+ /**
+  * Escribe la lista de empleados (ordenada por nombre) en una columna oculta y devuelve su
+  * rango absoluto, para usarlo como origen de la lista desplegable.
+  */
+ private function writeEmployeeList(Worksheet $sheet, int $col): string
+ {
+    $letter = Coordinate::stringFromColumnIndex($col);
+    $labels = $this->employees->map(fn ($e) => self::employeeLabel($e))
+        ->sortBy(fn ($label) => mb_strtolower($label))
+        ->values();
+    foreach ($labels as $index => $label) {
+        $sheet->setCellValue($letter . ($index + 1), $label);
+    }
+    $sheet->getColumnDimension($letter)->setVisible(false);
+    $count = max(1, $labels->count());
+
+    return "\${$letter}\$1:\${$letter}\${$count}";
+ }
+
  private function applyListValidation(Worksheet $sheet, string $range, string $formula, string $prompt, string $error): void
  {
     $validation = new DataValidation();
     $validation->setType(DataValidation::TYPE_LIST);
     $validation->setErrorStyle(DataValidation::STYLE_STOP);
     $validation->setAllowBlank(true);
-    $validation->setShowDropDown(true); // true → writer escribe showDropDown="0" → muestra flecha
+    $validation->setShowDropDown(true);
     $validation->setShowInputMessage(true);
     $validation->setShowErrorMessage(true);
     $validation->setErrorTitle('Valor inválido');
@@ -590,29 +716,22 @@ private function variableRows(): array
 
  private function addEmployeeDropdowns(Worksheet $sheet, int $firstPositionRow, int $lastPositionRow): void
  {
-    // La lista vive en una hoja oculta: el usuario solo ve la hoja de la plantilla.
+    // La lista de empleados se escribe en la misma hoja principal, en una columna muy alejada
+    // (columna AMJ = col 1024) que queda fuera del rango visible. Usar una hoja oculta separada
+    // provoca que Excel no muestre el dropdown cuando el archivo viene de fuente externa.
+    $listCol = 1024; // columna AMJ, fuera del rango de datos
+    $listColLetter = Coordinate::stringFromColumnIndex($listCol);
+
+    $this->employeeListRef = $this->writeEmployeeList($sheet, $listCol);
+
+    $count = $this->employees->count();
     $spreadsheet = $sheet->getParent();
-    $hiddenSheet = $spreadsheet->createSheet();
-    $hiddenSheet->setTitle('EmpleadosArea');
-    // Orden alfabético sin distinguir mayúsculas: la lista filtrada de abajo asume que los
-    // nombres que empiezan igual quedan seguidos.
-    $labels = $this->employees->map(fn ($e) => self::employeeLabel($e))
-        ->sortBy(fn ($label) => mb_strtolower($label))
-        ->values();
-    foreach ($labels as $index => $label) {
-        $hiddenSheet->setCellValue('A' . ($index + 1), $label);
-    }
-    $hiddenSheet->setSheetState(Worksheet::SHEETSTATE_HIDDEN);
+    $spreadsheet->addNamedRange(new NamedRange('EmpleadosLista', $sheet, "\${$listColLetter}\$1:\${$listColLetter}\${$count}"));
 
-    $count = $labels->count();
-    $spreadsheet->addNamedRange(new NamedRange('EmpleadosLista', $hiddenSheet, "\$A\$1:\$A\${$count}"));
-    // Referencia directa para usar en fórmulas de validación (más compatible que el nombre solo)
-    $this->employeeListRef = "EmpleadosArea!\$A\$1:\$A\${$count}";
-
-    // Listas de fijos (columna B) y temporales (columna C) en la misma hoja oculta: con ellas las
-    // celdas de puesto se pintan solas de verde/amarillo según el empleado que se elija.
+    // Listas de fijos y temporales en columnas ocultas de la misma hoja (1025=AMK, 1026=AML)
     $conditionals = [];
-    foreach (['fijo' => ['B', 'FijosLista'], 'temporal' => ['C', 'TemporalesLista']] as $type => [$column, $rangeName]) {
+    foreach (['fijo' => [1025, 'FijosLista'], 'temporal' => [1026, 'TemporalesLista']] as $type => [$colIdx, $rangeName]) {
+        $colLetter = Coordinate::stringFromColumnIndex($colIdx);
         $typeLabels = $this->employees
             ->filter(fn ($e) => WeeklyStaffingValidator::contractType($e) === $type)
             ->map(fn ($e) => self::employeeLabel($e))
@@ -621,9 +740,10 @@ private function variableRows(): array
             continue;
         }
         foreach ($typeLabels as $index => $label) {
-            $hiddenSheet->setCellValue($column . ($index + 1), $label);
+            $sheet->setCellValue($colLetter . ($index + 1), $label);
         }
-        $spreadsheet->addNamedRange(new NamedRange($rangeName, $hiddenSheet, "\${$column}\$1:\${$column}\$" . $typeLabels->count()));
+        $sheet->getColumnDimension($colLetter)->setVisible(false);
+        $spreadsheet->addNamedRange(new NamedRange($rangeName, $sheet, "\${$colLetter}\$1:\${$colLetter}\$" . $typeLabels->count()));
 
         $conditional = new Conditional();
         $conditional->setConditionType(Conditional::CONDITION_EXPRESSION)
@@ -640,7 +760,7 @@ private function variableRows(): array
     $validation = new DataValidation();
     $validation->setType(DataValidation::TYPE_LIST);
     $validation->setAllowBlank(true);
-    $validation->setShowDropDown(true); // true → writer escribe showDropDown="0" → muestra flecha
+    $validation->setShowDropDown(true);
     $validation->setShowInputMessage(true);
     $validation->setPromptTitle('Empleado');
     $validation->setPrompt('Elige el empleado que cubre este puesto.');
@@ -649,10 +769,13 @@ private function variableRows(): array
 
     for ($row = $firstPositionRow; $row <= $lastPositionRow; $row++) {
         for ($col = 4; $col <= 3 + $this->dayCount(); $col++) {
-            $sheet->getCell(Coordinate::stringFromColumnIndex($col) . $row)
-                ->setDataValidation(clone $validation);
+            $address = Coordinate::stringFromColumnIndex($col) . $row;
+            $cellValidation = clone $validation;
+            $cellValidation->setFormula1($this->employeeListRef);
+            $sheet->getCell($address)->setDataValidation($cellValidation);
         }
     }
  }
+
 
 }

@@ -42,6 +42,8 @@ class AllAreasScheduleExport implements FromArray, WithTitle, WithEvents
         private int $month,
         // Opcional (Y-m-d de un lunes): exporta solo esa semana en vez del mes completo.
         private ?string $weekStart = null,
+        // Opcional: limita la exportación a estas áreas (p. ej. las de un coordinador).
+        private ?array $areaIds = null,
     ) {
     }
 
@@ -56,7 +58,10 @@ class AllAreasScheduleExport implements FromArray, WithTitle, WithEvents
 
     public function array(): array
     {
-        $areas = area::orderBy('nombre')->get();
+        $areas = area::query()
+            ->when($this->areaIds !== null, fn ($q) => $q->whereIn('id', $this->areaIds))
+            ->orderBy('nombre')
+            ->get();
 
         $rows = [];
         $this->areaTitleRows = [];

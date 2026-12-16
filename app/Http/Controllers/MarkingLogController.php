@@ -6,6 +6,7 @@ use App\Models\Device;
 use App\Models\Employee;
 use App\Models\MarkingLog;
 use Illuminate\Support\Carbon;
+use App\Support\DeviceReachability;
 use Jmrashed\Zkteco\Lib\ZKTeco;
 
 class MarkingLogController extends Controller
@@ -49,6 +50,7 @@ class MarkingLogController extends Controller
             foreach ($devices as $device) {
 
                 $zk = null;
+                $conectado = false;
 
                 try {
 
@@ -58,10 +60,25 @@ class MarkingLogController extends Controller
 
                     $port = $device->port ?? 4370;
 
+                    // Sondeo corto antes del protocolo ZK: si el equipo está
+                    // caído, connect() tardaría ~60s en rendirse y el stream
+                    // moriría por timeout del servidor web.
+                    $this->sendHeartbeat();
+
+                    if (!DeviceReachability::alcanzable($device)) {
+
+                        throw new \Exception(
+                            DeviceReachability::mensajeInalcanzable($device)
+                        );
+                    }
+
                     $zk = new ZKTeco(
                         $device->ip,
                         $port
                     );
+                    // La librería espera 60,5s por lectura; acotarlo evita que un
+                    // equipo lento agote el tiempo del servidor web.
+                    DeviceReachability::ajustarTimeout($zk);
 
                     if (!$zk->connect()) {
 
@@ -69,6 +86,8 @@ class MarkingLogController extends Controller
                             "No se pudo conectar al dispositivo."
                         );
                     }
+
+                    $conectado = true;
 
                     $this->sendEvent('log', [
                         'type' => 'success',
@@ -128,11 +147,11 @@ class MarkingLogController extends Controller
 
 
                             // =============================================
-                            // BUSCAR POR USERID
+                            // BUSCAR POR UID (identificador de marcación)
                             // =============================================
 
                             $employee = Employee::where(
-                                'userid',
+                                'uid',
                                 $userid
                             )->first();
 
@@ -163,7 +182,6 @@ class MarkingLogController extends Controller
                                     $employee = $employeeByUid;
 
                                     $employee->update([
-                                        'userid' => $userid,
                                         'name' => $name,
                                         'cardno' => $cardno,
                                         'dispositivo' => $device->id,
@@ -200,7 +218,6 @@ class MarkingLogController extends Controller
                                         /*
                                          * ID/USERID del huellero.
                                          */
-                                        'userid' => $userid,
 
                                         'name' => $name,
 
@@ -333,7 +350,7 @@ class MarkingLogController extends Controller
                             // =============================================
 
                             $employee = Employee::where(
-                                'userid',
+                                'uid',
                                 $userid
                             )->first();
 
@@ -438,9 +455,9 @@ class MarkingLogController extends Controller
                                 'message' =>
                                     "Marcación guardada: " .
                                     "{$employee->name} " .
-                                    "(USERID: {$userid}, " .
-                                    "UID BD: {$employee->uid}, " .
-                                    "Fecha: {$dt})"
+                                    "— marcó el {$dt->format('d/m/Y')} " .
+                                    "a las {$dt->format('H:i:s')} " .
+                                    "(USERID: {$userid})"
                             ]);
 
 
@@ -458,17 +475,6 @@ class MarkingLogController extends Controller
                     }
 
 
-                    // =================================================
-                    // DESCONECTAR
-                    // =================================================
-
-                    try {
-                        $zk->disconnect();
-                    } catch (\Throwable $e) {
-                        // No hacer nada
-                    }
-
-
                     $this->sendEvent('log', [
                         'type' => 'success',
                         'message' =>
@@ -481,21 +487,33 @@ class MarkingLogController extends Controller
 
                     $totalErrores++;
 
-                    if ($zk) {
-
-                        try {
-                            $zk->disconnect();
-                        } catch (\Throwable $disconnectError) {
-                            // Ignorar
-                        }
-                    }
-
                     $this->sendEvent('log', [
                         'type' => 'error',
                         'message' =>
                             "{$device->name}: " .
                             $e->getMessage()
                     ]);
+
+                } finally {
+
+                    /*
+                     * El huellero admite UNA sola sesión a la vez. Si se sale
+                     * de aquí sin cerrarla —excepción, error de BD, o el
+                     * navegador que corta el SSE a mitad— el aparato la deja
+                     * abierta y rechaza las descargas siguientes hasta que
+                     * vence su temporizador interno o se reinicia.
+                     *
+                     * Por eso el cierre va en finally y se guía por
+                     * $conectado: cerrar es obligatorio por cualquier camino
+                     * de salida, pero solo si la sesión llegó a abrirse.
+                     */
+                    if ($conectado) {
+                        try {
+                            $zk->disconnect();
+                        } catch (\Throwable $errorCierre) {
+                            // El huellero ya no responde: nada más que hacer.
+                        }
+                    }
                 }
             }
 
@@ -586,6 +604,7 @@ class MarkingLogController extends Controller
             $totalErrores = 0;
 
             $zk = null;
+            $conectado = false;
 
             $this->sendEvent('log', [
                 'type' => 'info',
@@ -601,10 +620,23 @@ class MarkingLogController extends Controller
 
                 $port = $device->port ?? 4370;
 
+                // Mismo sondeo previo que en la sincronización global.
+                $this->sendHeartbeat();
+
+                if (!DeviceReachability::alcanzable($device)) {
+
+                    throw new \Exception(
+                        DeviceReachability::mensajeInalcanzable($device)
+                    );
+                }
+
                 $zk = new ZKTeco(
                     $device->ip,
                     $port
                 );
+                // La librería espera 60,5s por lectura; acotarlo evita que un
+                // equipo lento agote el tiempo del servidor web.
+                DeviceReachability::ajustarTimeout($zk);
 
                 if (!$zk->connect()) {
 
@@ -612,6 +644,8 @@ class MarkingLogController extends Controller
                         "No se pudo conectar al dispositivo."
                     );
                 }
+
+                $conectado = true;
 
                 $this->sendEvent('log', [
                     'type' => 'success',
@@ -667,11 +701,11 @@ class MarkingLogController extends Controller
 
 
                         // =============================================
-                        // BUSCAR POR USERID
+                        // BUSCAR POR UID (identificador de marcación)
                         // =============================================
 
                         $employee = Employee::where(
-                            'userid',
+                            'uid',
                             $userid
                         )->first();
 
@@ -695,7 +729,6 @@ class MarkingLogController extends Controller
                                     $employeeByUid;
 
                                 $employee->update([
-                                    'userid' => $userid,
                                     'name' => $name,
                                     'cardno' => $cardno,
                                     'dispositivo' =>
@@ -711,9 +744,6 @@ class MarkingLogController extends Controller
 
                                         'uid' =>
                                             $deviceUid,
-
-                                        'userid' =>
-                                            $userid,
 
                                         'name' =>
                                             $name,
@@ -849,7 +879,7 @@ class MarkingLogController extends Controller
 
                         $employee =
                             Employee::where(
-                                'userid',
+                                'uid',
                                 $userid
                             )->first();
 
@@ -964,35 +994,36 @@ class MarkingLogController extends Controller
                 }
 
 
-                // =================================================
-                // DESCONECTAR
-                // =================================================
-
-                try {
-                    $zk->disconnect();
-                } catch (\Throwable $e) {
-                    // Ignorar
-                }
-
-
             } catch (\Throwable $e) {
 
                 $totalErrores++;
-
-                if ($zk) {
-
-                    try {
-                        $zk->disconnect();
-                    } catch (\Throwable $disconnectError) {
-                        // Ignorar
-                    }
-                }
 
                 $this->sendEvent('log', [
                     'type' => 'error',
                     'message' =>
                         $e->getMessage()
                 ]);
+
+            } finally {
+
+                /*
+                 * El huellero admite UNA sola sesión a la vez. Si se sale de
+                 * aquí sin cerrarla —excepción, error de BD, o el navegador
+                 * que corta el SSE a mitad— el aparato la deja abierta y
+                 * rechaza las descargas siguientes hasta que vence su
+                 * temporizador interno o se reinicia.
+                 *
+                 * Por eso el cierre va en finally y se guía por $conectado:
+                 * cerrar es obligatorio por cualquier camino de salida, pero
+                 * solo si la sesión llegó a abrirse.
+                 */
+                if ($conectado) {
+                    try {
+                        $zk->disconnect();
+                    } catch (\Throwable $errorCierre) {
+                        // El huellero ya no responde: nada más que hacer.
+                    }
+                }
             }
 
 
@@ -1066,6 +1097,22 @@ class MarkingLogController extends Controller
      * ENVIAR EVENTOS SSE
      * ============================================================
      */
+    /**
+     * Comentario SSE (línea que empieza por ':'). El navegador lo ignora,
+     * pero mantiene viva la conexión durante operaciones lentas y evita que
+     * el servidor web la corte por inactividad.
+     */
+    private function sendHeartbeat(): void
+    {
+        echo ": ping\n\n";
+
+        if (ob_get_level() > 0) {
+            ob_flush();
+        }
+
+        flush();
+    }
+
     private function sendEvent(
         string $event,
         array $data
